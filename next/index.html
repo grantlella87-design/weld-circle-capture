@@ -676,7 +676,7 @@ function judge(peak, reversals, seconds) {
     pano.capW = Math.min(16000, Math.floor(PANO_AREA / pano.CH));
     pano.work = newCanvas(W, H); pano.wctx = pano.work.getContext('2d');
     pano.candCv = newCanvas(W, H); pano.cctx = pano.candCv.getContext('2d');
-    pano.tc = newCanvas(W / 2, H); pano.tctx = pano.tc.getContext('2d');
+    pano.tc = newCanvas(W, H); pano.tctx = pano.tc.getContext('2d');
     pano.cv = newCanvas(pano.capW, pano.CH); pano.ctx = pano.cv.getContext('2d');
     pano.ctx.imageSmoothingQuality = 'high';
     pano.f = H / MATCH_H; pano.Mw = Math.max(32, Math.round(W / pano.f));
@@ -685,9 +685,9 @@ function judge(peak, reversals, seconds) {
     pano.Mb = Math.max(24, Math.min(160, Math.floor(pano.Mw * 0.5 / 2) * 2));
     pano.rows = MATCH_H >> 1;
     pano.maxS = Math.floor(pano.Mb * 0.45);
-    pano.minS = pano.Mw * 0.035; pano.tgt = Math.min(pano.Mw * 0.09, pano.maxS * 0.8);
+    pano.minS = pano.Mw * 0.03; pano.tgt = Math.min(pano.Mw * 0.07, pano.maxS * 0.8);
     pano.guess = pano.Mw * 0.005;       // slice width per degree until a match gives a real figure
-    pano.k = 1; pano.x = 0; pano.offY = 0; pano.minOff = 0; pano.maxOff = 0;
+    pano.k = 1; pano.x = 0; pano.hk = 0; pano.offY = 0; pano.minOff = 0; pano.maxOff = 0;
     pano.marks = [[0, 0]]; pano.strips = 0; pano.matched = 0; pano.pxPerDeg = 0; pano.lastRate = 0; pano.miss = 0; pano.cand = null; pano.full = false;
     panoGrab(pano.first);
     pano.key = panoBand(); pano.keyDeg = 0; pano.track = { s: 0, deg: 0 };
@@ -786,18 +786,24 @@ function judge(peak, reversals, seconds) {
 
   function panoCommit(sNow, deg) {
     var c = pano.cand, W = pano.W, H = pano.H;
-    var sFull = Math.max(1, Math.min(Math.round(c.s * pano.f), W / 2 - 48));
-    while ((pano.x + sFull) * pano.k > pano.capW) {
+    // The slice is taken from around the middle of the frame (not all from one
+    // side of it), so brightness that falls off toward the frame's edges is the
+    // same at both ends of every slice and the joins don't show as stripes.
+    var F = pano.x > 0 ? 64 : 0;
+    var sFull = Math.max(1, Math.min(Math.round(c.s * pano.f), W / 2 + pano.hk - F - 2));
+    var left = W / 2 + pano.hk - sFull, right = Math.min(W, W / 2 + Math.round(sFull / 2)), wid = right - left;
+    if (wid < 1) { pano.key = c.band; pano.keyDeg = c.deg; pano.track = { s: Math.max(0, sNow - c.s), deg: deg }; pano.cand = null; return; }
+    while ((pano.x + wid) * pano.k > pano.capW) {
       if (pano.k <= 0.25) { pano.full = true; return; }
       panoShrink();                                   // very long panorama: halve its scale and carry on
     }
     pano.offY = Math.max(-pano.MARG, Math.min(pano.MARG, pano.offY + Math.round(c.dy * pano.f)));
     if (pano.offY < pano.minOff) pano.minOff = pano.offY;
     if (pano.offY > pano.maxOff) pano.maxOff = pano.offY;
-    // the slice, with a soft left edge that blends over the end of the picture so far
-    var F = pano.x > 0 ? Math.min(48, sFull) : 0, sw = sFull + F, t = pano.tctx, k = pano.k;
+    // the slice overlaps the end of the picture so far, and fades in across that overlap
+    var sw = wid + F, t = pano.tctx, k = pano.k;
     t.globalCompositeOperation = 'copy';
-    t.drawImage(pano.candCv, W / 2 - sFull - F, 0, sw, H, 0, 0, sw, H);
+    t.drawImage(pano.candCv, left - F, 0, sw, H, 0, 0, sw, H);
     if (F) {
       t.globalCompositeOperation = 'destination-in';
       var g = t.createLinearGradient(0, 0, F, 0);
@@ -806,10 +812,10 @@ function judge(peak, reversals, seconds) {
     }
     t.globalCompositeOperation = 'source-over';
     pano.ctx.drawImage(pano.tc, 0, 0, sw, H, (pano.x - F) * k, (pano.MARG + pano.offY) * k, sw * k, H * k);
-    pano.x += sFull; pano.strips++;
+    pano.x += wid; pano.hk = right - W / 2; pano.strips++;
     if (c.matched) { pano.matched++; pano.miss = 0; }
     else if (++pano.miss >= 3) pano.pxPerDeg = 0;
-    pano.marks.push([c.deg, pano.x]);
+    pano.marks.push([c.deg, pano.x - pano.hk]);
     pano.key = c.band; pano.keyDeg = c.deg; pano.track = { s: Math.max(0, sNow - c.s), deg: deg }; pano.cand = null;
   }
 
@@ -1018,7 +1024,7 @@ function judge(peak, reversals, seconds) {
     if (panoOut) {
       view.hidden = false; view.appendChild(panoOut); $('savePano').hidden = false;
       var byPic = pano.matched, bySensor = pano.strips - pano.matched;
-      pnote.textContent = 'Stitched from ' + pano.strips + ' slices, each cut from the sharpest frame of its stretch of the lap and blended at the joins. '
+      pnote.textContent = 'Stitched from ' + pano.strips + ' overlapping slices, each cut from the middle of the sharpest frame of its stretch of the lap and faded into the one before. '
         + (bySensor === 0 ? 'Every slice was placed by matching the picture.'
           : byPic === 0 ? 'The picture was too plain to match, so the turn sensor set the spacing and it may look stretched or squeezed.'
           : byPic + ' were placed by matching the picture and ' + bySensor + ' by the turn sensor, where the picture was too plain to match.')
