@@ -1,0 +1,1209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weld circle capture</title>
+<meta name="claude:search" content="A phone capture screen that films a pipe weld while the person walks around the pipe. It reads the phone's motion sensors, fills a ring from 0 to 360 degrees as the phone turns, and gives a full circle or incomplete result with a stitched panorama around the weld, a strip of frames and the recorded video. Dark viewfinder layout with a practice run that needs no camera. Also called a weld video capture, girth weld walk-around or 360 degree capture check.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;600&display=swap" rel="stylesheet">
+<style>
+:root {
+  /* One dark world on purpose: this is a viewfinder. */
+  /* Layout: one screen. Viewfinder fills the middle, degree readout and one main button sit below it. */
+  color-scheme: dark;
+  --bg: #12161b;
+  --surface: #1b2129;
+  --line: #2f3944;
+  --ink: #e8ecef;
+  --muted: #97a3af;
+  --accent: #e3b657;      /* straw heat tint */
+  --accent-ink: #1a1408;
+  --good: #57c08d;
+  --bad: #ef6a4c;
+  --font-display: "Barlow Condensed", "Arial Narrow", "Helvetica Neue", Arial, sans-serif;
+  --font-body: "Barlow", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 16px;
+  line-height: 1.4;
+  -webkit-text-size-adjust: 100%;
+}
+[hidden] { display: none !important; }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.app {
+  height: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 16px 14px;
+}
+
+/* top bar */
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.bar h1 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 22px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.chips { display: flex; gap: 6px; list-style: none; margin: 0; padding: 0; }
+.chip {
+  display: flex; align-items: center; gap: 6px;
+  padding: 3px 9px 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.chip::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); opacity: 0.6; }
+.chip b { font-weight: 600; color: var(--ink); }
+.chip[data-s="on"]::before { background: var(--good); opacity: 1; }
+.chip[data-s="blocked"] { border-color: var(--bad); }
+.chip[data-s="blocked"]::before { background: var(--bad); opacity: 1; border-radius: 1px; }
+
+/* viewfinder */
+.stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 220px;
+  overflow: hidden;
+  border-radius: 14px;
+  background: #07090b;
+  border: 1px solid var(--line);
+  touch-action: none;
+}
+.stage video, .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.stage video { object-fit: cover; }
+#ring { pointer-events: none; }
+.badge {
+  position: absolute; top: 10px; left: 10px;
+  display: flex; align-items: center; gap: 7px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: rgba(7, 9, 11, 0.72);
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 17px;
+  letter-spacing: 0.06em;
+  font-variant-numeric: tabular-nums;
+}
+.badge::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--bad); }
+.badge[data-kind="practice"]::before { background: var(--accent); border-radius: 1px; }
+.howto {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  margin: 0;
+  padding: 26px 16px 14px 16px;
+  background: linear-gradient(to top, rgba(7, 9, 11, 0.94) 62%, rgba(7, 9, 11, 0));
+  font-size: 15px;
+}
+.howto ol { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+.howto p { margin: 8px 0 0; color: var(--muted); font-size: 14px; }
+
+/* readout and controls */
+.panel { display: flex; flex-direction: column; gap: 10px; }
+.readrow { display: flex; align-items: center; gap: 14px; min-height: 58px; }
+.readout { display: flex; align-items: baseline; gap: 6px; flex: 0 0 auto; }
+.readout .num {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 54px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  min-width: 2.1ch;
+  text-align: right;
+}
+.readout .unit { color: var(--muted); font-size: 14px; white-space: nowrap; }
+.msg { margin: 0; flex: 1 1 0; min-width: 0; font-size: 15px; text-wrap: balance; }
+.msg[data-tone="warn"] { color: var(--bad); font-weight: 500; }
+.msg[data-tone="good"] { color: var(--good); font-weight: 500; }
+.actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.btn {
+  flex: 1 1 150px;
+  min-height: 50px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-weight: 600;
+  font-size: 16px;
+  cursor: pointer;
+}
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.btn:active { transform: translateY(1px); }
+.btn:disabled { opacity: 0.5; cursor: default; }
+
+/* result */
+.result { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; padding-bottom: 6px; }
+.verdict { display: flex; align-items: center; gap: 16px; padding: 14px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); }
+.verdict canvas { width: 92px; height: 92px; flex: 0 0 auto; }
+.verdict .text { min-width: 0; display: grid; gap: 4px; }
+.pill {
+  justify-self: start;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 17px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.pill[data-v="pass"] { background: var(--good); color: #06170f; }
+.pill[data-v="fail"] { background: var(--bad); color: #1d0803; }
+.verdict .big { font-family: var(--font-display); font-weight: 600; font-size: 34px; line-height: 1.05; font-variant-numeric: tabular-nums; }
+.verdict p { margin: 0; font-size: 15px; color: var(--muted); }
+.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.stats div { padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.stats dt { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.stats dd { margin: 2px 0 0; font-family: var(--font-display); font-weight: 600; font-size: 24px; font-variant-numeric: tabular-nums; }
+.result h2 { margin: 0 0 8px; font-family: var(--font-display); font-weight: 600; font-size: 18px; letter-spacing: 0.04em; text-transform: uppercase; }
+.result section p { margin: 6px 0 0; font-size: 14px; color: var(--muted); }
+.strip { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; }
+.strip figure { margin: 0; flex: 0 0 auto; }
+.strip canvas { display: block; width: 84px; height: 112px; border-radius: 6px; background: #07090b; }
+.strip figcaption { margin-top: 3px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: center; }
+.panobox { overflow: auto; max-height: 74vh; border-radius: 8px; background: #07090b; }
+.panobox canvas { display: block; height: 46vh; min-height: 250px; width: auto; max-width: none; cursor: zoom-in; }
+.panobox.zoom canvas { height: 150vh; cursor: zoom-out; }
+.lightbtn { position: absolute; top: 10px; right: 10px; min-height: 36px; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--line); background: rgba(7, 9, 11, 0.72); font-weight: 600; font-size: 14px; cursor: pointer; }
+.lightbtn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.result video { display: block; width: 100%; max-height: 52vh; border-radius: 10px; background: #07090b; }
+.rowbtns { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+
+@media (prefers-reduced-motion: reduce) { .btn:active { transform: none; } }
+</style>
+</head>
+<body>
+<main class="app" id="app">
+  <header class="bar">
+    <h1>Weld circle capture</h1>
+    <ul class="chips" aria-label="Sensor status">
+      <li class="chip" id="chipCam" data-s="off">Camera <b>off</b></li>
+      <li class="chip" id="chipMotion" data-s="off">Motion <b>off</b></li>
+    </ul>
+  </header>
+
+  <section class="stage" id="stage" aria-label="Viewfinder">
+    <video id="cam" playsinline muted autoplay></video>
+    <canvas id="sim" hidden></canvas>
+    <canvas id="ring"></canvas>
+    <div class="badge" id="badge" hidden></div>
+    <button class="lightbtn" id="lightBtn" type="button" aria-pressed="false" hidden>Light off</button>
+    <div class="howto" id="howto">
+      <ol>
+        <li>Tap Start and allow the camera and motion sensors.</li>
+        <li>Put the weld in the centre circle and tap Record.</li>
+        <li>Walk once around the pipe with the weld held in the circle. The ring fills as the phone turns.</li>
+      </ol>
+      <p>Turn on Portrait Orientation Lock first so the picture doesn't flip when the phone goes over or under the pipe.</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel">
+    <div class="readrow">
+      <div class="readout" aria-live="off"><span class="num" id="deg">0</span><span class="unit">° of 360°</span></div>
+      <p class="msg" id="msg" aria-live="polite">A full ring is a pass. Stopping short or turning back shows how far you got.</p>
+    </div>
+    <div class="actions">
+      <button class="btn primary" id="primary" type="button">Start camera and sensors</button>
+      <button class="btn" id="secondary" type="button">Practice without camera</button>
+    </div>
+  </section>
+
+  <section class="result" id="result" hidden>
+    <div class="verdict">
+      <canvas id="resRing" width="184" height="184" aria-hidden="true"></canvas>
+      <div class="text">
+        <span class="pill" id="resPill" data-v="pass">Full circle</span>
+        <span class="big" id="resBig">360°</span>
+        <p id="resLine"></p>
+      </div>
+    </div>
+    <dl class="stats">
+      <div><dt>Turned</dt><dd id="stSwept">0°</dd></div>
+      <div><dt>Time</dt><dd id="stTime">0.0 s</dd></div>
+      <div><dt>Turned back</dt><dd id="stBack">0</dd></div>
+    </dl>
+    <section id="panoBox">
+      <h2>Panorama around the weld</h2>
+      <div class="panobox" id="panoView"></div>
+      <p id="panoNote"></p>
+      <div class="rowbtns">
+        <button class="btn" id="savePano" type="button">Save panorama</button>
+      </div>
+    </section>
+    <section>
+      <h2>Frames around the weld</h2>
+      <div class="strip" id="strip"></div>
+      <p id="stripNote">One frame for every 15° the phone turned.</p>
+    </section>
+    <section id="videoBox">
+      <h2>Recording</h2>
+      <video id="review" controls playsinline></video>
+      <p id="videoNote"></p>
+      <div class="rowbtns">
+        <button class="btn" id="saveBtn" type="button">Save video</button>
+      </div>
+    </section>
+    <section>
+      <h2>Turn log</h2>
+      <p id="logNote">Seconds and degrees through the recording, so any moment in the video can be matched to a place on the weld.</p>
+      <div class="rowbtns">
+        <button class="btn" id="copyLog" type="button">Copy turn log</button>
+      </div>
+    </section>
+    <div class="actions">
+      <button class="btn primary" id="again" type="button">Capture again</button>
+    </div>
+  </section>
+</main>
+
+<script>
+// <tracker>
+// Phone orientation as a 3x3 rotation matrix (row-major) from the
+// deviceorientation angles: Z(alpha) X(beta) Y(gamma), as the web standard
+// defines them. The back camera looks along the phone's minus Z axis, so the
+// camera direction in world coordinates is minus the third column.
+function rotationFromEuler(alpha, beta, gamma) {
+  var d = Math.PI / 180, a = alpha * d, b = beta * d, g = gamma * d;
+  var sa = Math.sin(a), ca = Math.cos(a), sb = Math.sin(b), cb = Math.cos(b), sg = Math.sin(g), cg = Math.cos(g);
+  return [
+    ca * cg - sa * sb * sg, -cb * sa, cg * sa * sb + ca * sg,
+    cg * sa + ca * sb * sg, ca * cb, sa * sg - ca * cg * sb,
+    -cb * sg, sb, cb * cg
+  ];
+}
+function forwardOf(R) { return [-R[2], -R[5], -R[8]]; }
+
+// Adds up how far the camera has swept around the axis the person is
+// circling. The axis comes from how the phone itself is rotating, so it works
+// for an upright pipe (the phone turns like a compass), for a pipe lying flat
+// (the phone goes over the top and underneath) and with the camera tilted.
+// Progress is counted from where the camera points, so twisting the phone
+// about its own lens adds nothing.
+function createTracker() {
+  var RAD = 180 / Math.PI;
+  var STEP = Math.sin(0.75 / RAD);  // ignore jitter smaller than this
+  var AXIS_MIN = 10 / RAD;          // turn needed before the axis is trusted
+  var BACK_ON = 20, BACK_OFF = 8;
+  var ref = null, refF = null, t0 = 0, W = [0, 0, 0], n = null;
+  var swept = 0, peak = 0, localPeak = 0, reversals = 0, backing = false, trough = 0, lastLogged = 0;
+  var log = [];
+
+  function dot(u, v) { return u[0] * v[0] + u[1] * v[1] + u[2] * v[2]; }
+  function cross(u, v) { return [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]; }
+  function len(u) { return Math.sqrt(dot(u, u)); }
+  // Small rotation that takes orientation P to orientation Q, as a vector in
+  // world coordinates (direction is the axis, length is about the angle).
+  function delta(P, Q) {
+    // D = Q * transpose(P); return half of the antisymmetric part
+    var d21 = Q[6] * P[3] + Q[7] * P[4] + Q[8] * P[5], d12 = Q[3] * P[6] + Q[4] * P[7] + Q[5] * P[8];
+    var d02 = Q[0] * P[6] + Q[1] * P[7] + Q[2] * P[8], d20 = Q[6] * P[0] + Q[7] * P[1] + Q[8] * P[2];
+    var d10 = Q[3] * P[0] + Q[4] * P[1] + Q[5] * P[2], d01 = Q[0] * P[3] + Q[1] * P[4] + Q[2] * P[5];
+    return [(d21 - d12) / 2, (d02 - d20) / 2, (d10 - d01) / 2];
+  }
+
+  function push(R, tMs) {
+    var f = forwardOf(R);
+    if (!ref) { ref = R; refF = f; t0 = tMs; log.push([0, 0]); return; }
+    var w = delta(ref, R);
+    if (len(w) < STEP) return;
+    if (!n) {
+      W = [W[0] + w[0], W[1] + w[1], W[2] + w[2]];
+      var m = len(W);
+      swept = m * RAD;
+      if (m >= AXIS_MIN) n = [W[0] / m, W[1] / m, W[2] / m];
+    } else {
+      var k1 = dot(refF, n), k2 = dot(f, n);
+      var p1 = [refF[0] - k1 * n[0], refF[1] - k1 * n[1], refF[2] - k1 * n[2]];
+      var p2 = [f[0] - k2 * n[0], f[1] - k2 * n[1], f[2] - k2 * n[2]];
+      if (len(p1) > 0.15 && len(p2) > 0.15) {
+        var d = Math.atan2(dot(n, cross(p1, p2)), dot(p1, p2));
+        swept += d * RAD;
+        if (d > 0 && dot(w, n) > 0) {
+          W = [W[0] + w[0], W[1] + w[1], W[2] + w[2]];
+          var m2 = len(W);
+          if (m2 > 0) n = [W[0] / m2, W[1] / m2, W[2] / m2];
+        }
+      }
+    }
+    ref = R; refF = f;
+    if (swept > peak) peak = swept;
+    if (swept > localPeak) localPeak = swept;
+    if (!backing && localPeak - swept >= BACK_ON) { backing = true; reversals++; trough = swept; }
+    else if (backing) {
+      if (swept < trough) trough = swept;
+      if (swept - trough >= BACK_OFF) { backing = false; localPeak = swept; }
+    }
+    if (Math.abs(swept - lastLogged) >= 2) {
+      lastLogged = swept;
+      log.push([(tMs - t0) / 1000, swept]);
+    }
+  }
+
+  return {
+    push: push,
+    get swept() { return swept; },
+    get peak() { return peak; },
+    get reversals() { return reversals; },
+    get backing() { return backing; },
+    get log() { return log; },
+    // The axis being circled, in the phone's own coordinates (x right, y up
+    // the screen, z out of the screen), or null until it is known.
+    axisIn: function (R) {
+      return n ? [R[0] * n[0] + R[3] * n[1] + R[6] * n[2], R[1] * n[0] + R[4] * n[1] + R[7] * n[2], R[2] * n[0] + R[5] * n[1] + R[8] * n[2]] : null;
+    }
+  };
+}
+
+// Which way new pipe surface comes into the picture as the phone circles:
+// 'right', 'left', 'down' or 'up' in picture terms, or null when the phone is
+// only twisting about its lens. Walking to the right round an upright pipe
+// turns the phone about its up axis and brings new surface in from the right.
+function growthDirection(axis) {
+  var gx = axis[1], gy = axis[0];
+  if (Math.sqrt(gx * gx + gy * gy) < 0.35) return null;
+  if (Math.abs(gx) >= Math.abs(gy)) return gx >= 0 ? 'right' : 'left';
+  return gy >= 0 ? 'down' : 'up';
+}
+
+// How many columns the picture moved between two grey bands of the same
+// size (w columns, h rows, slow shading already taken out). cur[x] lines up
+// with key[x + s]; only shifts from minS to maxS are tried. dyRows says the
+// picture also moved that many rows (cur row y lines up with key row
+// y + dyRows). ok is false when the picture has too little detail, or the
+// best fit is at the edge of the range tried.
+function bestShift(key, cur, w, h, minS, maxS, dyRows) {
+  dyRows = dyRows || 0;
+  var y0 = Math.max(0, -dyRows), y1 = Math.min(h, h - dyRows);
+  var costs = [], best = Infinity, bestS = minS;
+  for (var s = minS; s <= maxS; s++) {
+    var x0 = Math.max(0, -s), x1 = Math.min(w, w - s), acc = 0;
+    for (var y = y0; y < y1; y++) {
+      var rc = y * w, rk = (y + dyRows) * w + s;
+      for (var x = x0; x < x1; x++) { var d = cur[rc + x] - key[rk + x]; acc += d < 0 ? -d : d; }
+    }
+    var c = (x1 > x0 && y1 > y0) ? acc / ((x1 - x0) * (y1 - y0)) : Infinity;
+    costs.push(c);
+    if (c < best) { best = c; bestS = s; }
+  }
+  // what two unrelated pictures with this much detail would score
+  var base = 0;
+  for (var k = 0; k < key.length; k++) base += (key[k] < 0 ? -key[k] : key[k]) + (cur[k] < 0 ? -cur[k] : cur[k]);
+  base /= key.length;
+  var i = bestS - minS, sub = bestS;
+  if (i > 0 && i < costs.length - 1) {
+    var l = costs[i - 1], r = costs[i + 1], den = l - 2 * best + r;
+    if (den > 1e-6 && isFinite(den)) sub = bestS + 0.5 * (l - r) / den;
+  }
+  return { s: sub, ok: base > 1.2 && best < 0.55 * base && bestS > minS && bestS < maxS };
+}
+
+// Takes slow shading out of a whole grey picture (both directions).
+function highpass2D(g, w, h, r) {
+  var tmp = new Float32Array(w * h), out = new Float32Array(w * h), pre = new Float64Array(Math.max(w, h) + 1), x, y, a, b;
+  for (y = 0; y < h; y++) {
+    pre[0] = 0;
+    for (x = 0; x < w; x++) pre[x + 1] = pre[x] + g[y * w + x];
+    for (x = 0; x < w; x++) { a = Math.max(0, x - r); b = Math.min(w, x + r + 1); tmp[y * w + x] = (pre[b] - pre[a]) / (b - a); }
+  }
+  for (x = 0; x < w; x++) {
+    pre[0] = 0;
+    for (y = 0; y < h; y++) pre[y + 1] = pre[y] + tmp[y * w + x];
+    for (y = 0; y < h; y++) { a = Math.max(0, y - r); b = Math.min(h, y + r + 1); out[y * w + x] = g[y * w + x] - (pre[b] - pre[a]) / (b - a); }
+  }
+  return out;
+}
+
+// Which way, and how far, a small picture moved between two frames, trying
+// every shift up to `range` in both directions. cur[x, y] lines up with
+// key[x + dx, y + dy], so new picture comes in from the side (dx, dy) points to.
+function coarseShift2D(key, cur, w, h, range) {
+  var x0 = Math.floor(w / 4), x1 = Math.ceil(w * 3 / 4), y0 = Math.floor(h / 4), y1 = Math.ceil(h * 3 / 4);
+  range = Math.max(1, Math.min(range, x0, w - x1, y0, h - y1));
+  var base = 0, n = 0, x, y, v;
+  for (y = y0; y < y1; y += 2) for (x = x0; x < x1; x += 2) {
+    v = cur[y * w + x]; base += v < 0 ? -v : v;
+    v = key[y * w + x]; base += v < 0 ? -v : v; n++;
+  }
+  base /= n;
+  var best = Infinity, bx = 0, by = 0;
+  for (var dy = -range; dy <= range; dy++) for (var dx = -range; dx <= range; dx++) {
+    var acc = 0, off = dy * w + dx;
+    for (y = y0; y < y1; y += 2) { var row = y * w; for (x = x0; x < x1; x += 2) { var d = cur[row + x] - key[row + x + off]; acc += d < 0 ? -d : d; } }
+    if (acc < best) { best = acc; bx = dx; by = dy; }
+  }
+  best /= n;
+  return { dx: bx, dy: by, ok: base > 1.2 && best < 0.6 * base && Math.abs(bx) < range && Math.abs(by) < range };
+}
+
+// Takes slow left-to-right shading out of each row of a grey band, leaving
+// the fine detail that moves with the pipe surface. Shading and glare stay
+// put in the picture as the phone circles, and would otherwise look like
+// "no movement".
+function removeShading(band, w, h, radius) {
+  var out = new Float32Array(band.length), pre = new Float64Array(w + 1);
+  for (var y = 0; y < h; y++) {
+    var row = y * w;
+    pre[0] = 0;
+    for (var x = 0; x < w; x++) pre[x + 1] = pre[x] + band[row + x];
+    for (var x2 = 0; x2 < w; x2++) {
+      var a = Math.max(0, x2 - radius), b = Math.min(w, x2 + radius + 1);
+      out[row + x2] = band[row + x2] - (pre[b] - pre[a]) / (b - a);
+    }
+  }
+  return out;
+}
+
+var PASS_AT = 350;   // degrees that count as a full circle
+var FULL = 360;
+
+function judge(peak, reversals, seconds) {
+  var got = Math.max(0, Math.min(FULL, peak));
+  var pass = peak >= PASS_AT;
+  var line;
+  if (pass) {
+    line = 'The phone turned a full circle.';
+    if (reversals > 0) line += ' It turned back ' + (reversals === 1 ? 'once' : reversals + ' times') + ' on the way.';
+    if (seconds < 5) line += ' That was a fast lap, so frames may be blurred.';
+  } else if (peak < 30) {
+    line = 'The phone barely turned. That is what filming from one spot looks like.';
+  } else {
+    line = 'Stopped ' + Math.round(FULL - got) + '° short of a full circle.';
+    if (reversals > 0) line += ' Turned back ' + (reversals === 1 ? 'once' : reversals + ' times') + '.';
+  }
+  return { pass: pass, got: got, line: line };
+}
+// </tracker>
+
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var app = $('app'), stage = $('stage'), cam = $('cam'), sim = $('sim'), ring = $('ring');
+  var badge = $('badge'), howto = $('howto'), panel = $('panel'), result = $('result');
+  var degEl = $('deg'), msg = $('msg'), primary = $('primary'), secondary = $('secondary');
+  var chipCam = $('chipCam'), chipMotion = $('chipMotion');
+
+  var state = 'idle';            // idle | starting | ready | recording | blocked | result
+  var practice = false;
+  var stream = null, recorder = null, chunks = [], videoBlob = null, videoUrl = null;
+  var latestR = null, motionSeen = false, listening = false;
+  var tracker = null, runStart = 0, frames = [], nextFrameAt = 0, finishTimer = null, wakeLock = null;
+  var simAngle = 0, dragX = null, lastResult = null;
+  var pano = null, panoOut = null, panoBlob = null;
+  var simFlat = false, pace = { t: 0, deg: 0, v: 0 }, lightOn = false;
+
+  var TINT = [  // heat-tint colours steel takes on as it gets hotter
+    [0, [240, 220, 140]], [0.2, [227, 182, 87]], [0.42, [184, 118, 58]],
+    [0.62, [138, 79, 158]], [0.82, [61, 95, 196]], [1, [111, 179, 224]]
+  ];
+  function tint(t) {
+    for (var i = 1; i < TINT.length; i++) {
+      if (t <= TINT[i][0]) {
+        var a = TINT[i - 1], b = TINT[i], u = (t - a[0]) / (b[0] - a[0]);
+        return 'rgb(' + [0, 1, 2].map(function (j) { return Math.round(a[1][j] + (b[1][j] - a[1][j]) * u); }).join(',') + ')';
+      }
+    }
+    return 'rgb(111,179,224)';
+  }
+
+  function setChip(el, s) { el.dataset.s = s; el.querySelector('b').textContent = s; }
+  function say(text, tone) {
+    if (msg.textContent !== text) msg.textContent = text;
+    if (msg.dataset.tone !== (tone || '')) msg.dataset.tone = tone || '';
+  }
+  function fmtTime(s) { var m = Math.floor(s / 60), r = Math.floor(s % 60); return m + ':' + (r < 10 ? '0' : '') + r; }
+
+  // ---------- drawing ----------
+  function fitCanvas(c) {
+    var r = c.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 3);
+    var w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    return dpr;
+  }
+
+  function drawRing(ctx, cx, cy, r, lw, deg, opts) {
+    opts = opts || {};
+    var start = -Math.PI / 2, shown = Math.max(0, Math.min(FULL, deg));
+    ctx.lineCap = 'butt';
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.lineWidth = lw + 4; ctx.strokeStyle = 'rgba(0,0,0,0.38)'; ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.lineWidth = lw; ctx.strokeStyle = 'rgba(255,255,255,0.24)'; ctx.stroke();
+    var segs = Math.ceil(shown / 3);
+    for (var i = 0; i < segs; i++) {
+      var a0 = i * 3, a1 = Math.min(shown, a0 + 3.4);
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, start + a0 * Math.PI / 180, start + a1 * Math.PI / 180);
+      ctx.lineWidth = lw; ctx.strokeStyle = opts.flat || tint(a0 / FULL); ctx.stroke();
+    }
+    // ticks every 30 degrees, longer at the quarters
+    for (var t = 0; t < 12; t++) {
+      var ang = start + t * Math.PI / 6, long = t % 3 === 0;
+      var r0 = r + lw / 2 + 4, r1 = r0 + (long ? lw * 0.9 : lw * 0.45);
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0);
+      ctx.lineTo(cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1);
+      ctx.lineWidth = long ? 3 : 2; ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.stroke();
+    }
+    if (opts.head && shown > 0 && shown < FULL) {
+      var ha = start + shown * Math.PI / 180;
+      ctx.beginPath(); ctx.arc(cx + Math.cos(ha) * r, cy + Math.sin(ha) * r, lw * 0.75, 0, Math.PI * 2);
+      ctx.fillStyle = opts.headColor || '#ffffff'; ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(0,0,0,0.5)'; ctx.stroke();
+    }
+  }
+
+  function drawOverlay() {
+    var dpr = fitCanvas(ring), ctx = ring.getContext('2d'), w = ring.width, h = ring.height;
+    ctx.clearRect(0, 0, w, h);
+    if (state === 'result') return;
+    var cx = w / 2, cy = h / 2 - (state === 'idle' || state === 'blocked' ? h * 0.1 : 0);
+    var r = Math.min(w, h) * 0.34, lw = Math.max(8 * dpr, r * 0.08);
+    var deg = tracker ? tracker.swept : 0;
+    var backing = tracker && tracker.backing;
+    drawRing(ctx, cx, cy, r, lw, deg, { head: state === 'recording', headColor: backing ? '#ef6a4c' : '#ffffff' });
+    // centre circle: where the weld should sit
+    ctx.setLineDash([6 * dpr, 6 * dpr]);
+    ctx.beginPath(); ctx.arc(cx, cy, r * 0.46, 0, Math.PI * 2);
+    ctx.lineWidth = 2 * dpr; ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(cx - 9 * dpr, cy); ctx.lineTo(cx + 9 * dpr, cy);
+    ctx.moveTo(cx, cy - 9 * dpr); ctx.lineTo(cx, cy + 9 * dpr);
+    ctx.lineWidth = 1.5 * dpr; ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.stroke();
+  }
+
+  // A drawn pipe with a weld bead, for practice runs. Clearly not a camera picture.
+  function drawSim() {
+    fitCanvas(sim);
+    var ctx = sim.getContext('2d'), w = sim.width, h = sim.height;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (simFlat) { ctx.translate(w, 0); ctx.rotate(Math.PI / 2); var sw0 = w; w = h; h = sw0; }
+    var g = ctx.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, '#222b35'); g.addColorStop(1, '#141a20');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+    var cx = w / 2, R = w * 0.3, th = simAngle * Math.PI / 180;
+    var pg = ctx.createLinearGradient(cx - R, 0, cx + R, 0);
+    pg.addColorStop(0, '#2d343b'); pg.addColorStop(0.35, '#8a949d'); pg.addColorStop(0.55, '#737d86'); pg.addColorStop(1, '#262c32');
+    ctx.fillStyle = pg; ctx.fillRect(cx - R, 0, R * 2, h);
+    var cy = h / 2 - (state === 'idle' || state === 'blocked' ? h * 0.1 : 0), bead = Math.max(10, h * 0.035);
+    ctx.fillStyle = 'rgba(40,44,50,0.85)'; ctx.fillRect(cx - R, cy - bead, R * 2, bead * 2);
+    // bead ripples and position marks move as the pipe "turns"
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (var a = 0; a < 360; a += 6) {
+      var ph = a * Math.PI / 180 - th, c = Math.cos(ph);
+      if (c <= 0.05) continue;
+      var x = cx + R * Math.sin(ph);
+      ctx.beginPath(); ctx.ellipse(x, cy, Math.max(0.6, bead * 0.35 * c), bead * 0.8, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(205,212,218,' + (0.25 + 0.5 * c) + ')'; ctx.lineWidth = Math.max(1, w / 400); ctx.stroke();
+      if (a % 30 === 0) {
+        ctx.save(); ctx.translate(x, cy - bead * 3.2); ctx.scale(c, 1);
+        ctx.font = '600 ' + Math.round(w * 0.05) + 'px "Barlow Condensed", "Arial Narrow", Arial, sans-serif';
+        ctx.fillStyle = 'rgba(240,220,140,' + (0.35 + 0.6 * c) + ')';
+        ctx.fillText(a + '°', 0, 0); ctx.restore();
+      }
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+  function simR() { return simFlat ? rotationFromEuler(0, 90 + simAngle, 0) : rotationFromEuler(simAngle, 90, 0); }
+
+  function grabFrame(deg, seconds) {
+    var c = document.createElement('canvas'); c.width = 168; c.height = 224;
+    var ctx = c.getContext('2d'), src = practice ? sim : cam;
+    var sw = practice ? sim.width : cam.videoWidth, sh = practice ? sim.height : cam.videoHeight;
+    if (sw && sh) {
+      var want = c.width / c.height, cw = sw, ch = sh;
+      if (sw / sh > want) cw = sh * want; else ch = sw / want;
+      try { ctx.drawImage(src, (sw - cw) / 2, (sh - ch) / 2, cw, ch, 0, 0, c.width, c.height); } catch (e) {}
+    }
+    frames.push({ canvas: c, deg: deg, seconds: seconds });
+  }
+
+  // ---------- panorama ----------
+  // Built like a rollout photo of the pipe. As the phone circles, the page
+  // keeps the sharpest frame from each short stretch of the lap and adds the
+  // slice at the middle of that frame to the end of one long picture, at the
+  // camera's full detail. Each slice is placed by matching the picture against
+  // the slice before it, sideways and up and down, and its join is blended.
+  // Where the picture is too plain to match, the turn sensor sets the spacing.
+  var PANO_STEP = 1.0, PANO_AREA = 15500000, MATCH_H = 300;
+
+  function newCanvas(w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+  function panoSource() {
+    return practice ? { el: sim, w: sim.width, h: sim.height } : { el: cam, w: cam.videoWidth, h: cam.videoHeight };
+  }
+
+  function panoStart() {
+    pano = null; panoOut = null; panoBlob = null;
+    var src = panoSource();
+    if (!src.w || !src.h) return;
+    var f = newCanvas(src.w, src.h);
+    f.getContext('2d').drawImage(src.el, 0, 0, src.w, src.h);
+    pano = { first: f, srcW: src.w, srcH: src.h, mode: null, off: false, lastTry: 0, lastDeg: 0, by: '' };
+  }
+
+  // A small grey copy of a frame with shading taken out, for finding the direction.
+  function panoSmall(el, w, h) {
+    var c = newCanvas(w, h), x = c.getContext('2d', { willReadFrequently: true });
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(el, 0, 0, w, h);
+    var px = x.getImageData(0, 0, w, h).data, g = new Float32Array(w * h);
+    for (var i = 0; i < g.length; i++) g[i] = (px[i * 4] * 2 + px[i * 4 + 1] * 5 + px[i * 4 + 2]) / 8;
+    return highpass2D(g, w, h, 6);
+  }
+
+  // Works out which side new pipe surface comes in from, by comparing the
+  // first frame with the current one. The turn sensor is the fallback.
+  function panoFindDirection(R, deg) {
+    var k = 200 / Math.max(pano.srcW, pano.srcH);
+    var w = Math.max(24, Math.round(pano.srcW * k)), h = Math.max(24, Math.round(pano.srcH * k));
+    var a = panoSmall(pano.first, w, h), b = panoSmall(panoSource().el, w, h);
+    var m = coarseShift2D(a, b, w, h, Math.floor(Math.min(w, h) / 4) - 1), mode = null, seed = 0;
+    if (m.ok && Math.max(Math.abs(m.dx), Math.abs(m.dy)) >= 3) {
+      if (Math.abs(m.dx) >= Math.abs(m.dy)) { mode = m.dx > 0 ? 'right' : 'left'; seed = Math.abs(m.dx) / w; }
+      else { mode = m.dy > 0 ? 'down' : 'up'; seed = Math.abs(m.dy) / h; }
+      pano.by = 'picture';
+    } else if (deg >= 30) {
+      var axis = tracker.axisIn(R);
+      if (axis && !practice) {
+        // If the screen has turned, the picture has turned with it.
+        var ang = (window.screen && screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle
+          : (typeof window.orientation === 'number' ? window.orientation : 0);
+        ang = ((Math.round(ang / 90) * 90) % 360 + 360) % 360;
+        if (ang === 180) axis = [-axis[0], -axis[1], axis[2]];
+        else if (ang === 90) axis = [-axis[1], axis[0], axis[2]];
+        else if (ang === 270) axis = [axis[1], -axis[0], axis[2]];
+        pano.turned = ang !== 0;
+      }
+      mode = axis ? growthDirection(axis) : null;
+      if (!mode) { pano.off = true; return false; }
+      pano.by = 'sensor';
+    } else return false;
+    panoSetup(mode);
+    if (seed) { pano.track = { s: seed * pano.Mw, deg: deg }; pano.pxPerDeg = pano.track.s / deg; }
+    return true;
+  }
+
+  function panoSetup(mode) {
+    var upright = mode === 'right' || mode === 'left';
+    var len = upright ? pano.srcH : pano.srcW, across = upright ? pano.srcW : pano.srcH;
+    var H = Math.min(len, 1920) & ~1, W = Math.max(64, Math.round(across * H / len) & ~1);
+    pano.mode = mode; pano.H = H; pano.W = W;
+    pano.MARG = Math.round(H * 0.15); pano.CH = H + 2 * pano.MARG;
+    pano.capW = Math.min(16000, Math.floor(PANO_AREA / pano.CH));
+    pano.work = newCanvas(W, H); pano.wctx = pano.work.getContext('2d');
+    pano.candCv = newCanvas(W, H); pano.cctx = pano.candCv.getContext('2d');
+    pano.tc = newCanvas(W / 2, H); pano.tctx = pano.tc.getContext('2d');
+    pano.cv = newCanvas(pano.capW, pano.CH); pano.ctx = pano.cv.getContext('2d');
+    pano.ctx.imageSmoothingQuality = 'high';
+    pano.f = H / MATCH_H; pano.Mw = Math.max(32, Math.round(W / pano.f));
+    pano.mc = newCanvas(pano.Mw, MATCH_H); pano.mctx = pano.mc.getContext('2d', { willReadFrequently: true });
+    pano.mctx.imageSmoothingQuality = 'high';
+    pano.Mb = Math.max(24, Math.min(160, Math.floor(pano.Mw * 0.5 / 2) * 2));
+    pano.rows = MATCH_H >> 1;
+    pano.maxS = Math.floor(pano.Mb * 0.45);
+    pano.minS = pano.Mw * 0.035; pano.tgt = Math.min(pano.Mw * 0.09, pano.maxS * 0.8);
+    pano.guess = pano.Mw * 0.005;       // slice width per degree until a match gives a real figure
+    pano.k = 1; pano.x = 0; pano.offY = 0; pano.minOff = 0; pano.maxOff = 0;
+    pano.marks = [[0, 0]]; pano.strips = 0; pano.matched = 0; pano.pxPerDeg = 0; pano.cand = null; pano.full = false;
+    panoGrab(pano.first); pano.first = null;
+    pano.key = panoBand(); pano.keyDeg = 0; pano.track = { s: 0, deg: 0 };
+  }
+
+  // Draw a frame into the work canvas at full detail, turned so new surface
+  // always comes in from the right, and make the small copy used for matching.
+  function panoGrab(el) {
+    var c = pano.wctx, W = pano.W, H = pano.H;
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    if (pano.mode === 'right') c.drawImage(el, 0, 0, W, H);
+    else if (pano.mode === 'left') { c.translate(W, 0); c.scale(-1, 1); c.drawImage(el, 0, 0, W, H); }
+    else if (pano.mode === 'down') { c.translate(0, H); c.rotate(-Math.PI / 2); c.drawImage(el, 0, 0, H, W); }
+    else { c.translate(W, 0); c.rotate(Math.PI / 2); c.drawImage(el, 0, 0, H, W); }
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    pano.mctx.drawImage(pano.work, 0, 0, W, H, 0, 0, pano.Mw, MATCH_H);
+  }
+
+  // The middle band of the small copy: fine detail for sideways matching, a
+  // row-by-row profile for up-and-down matching, and how sharp the frame is.
+  function panoBand() {
+    var Mb = pano.Mb, rows = pano.rows, x0 = Math.round(pano.Mw / 2 - Mb / 2);
+    var px = pano.mctx.getImageData(x0, 0, Mb, MATCH_H).data;
+    var tex = new Float32Array(Mb * rows), prof = new Float32Array(MATCH_H);
+    for (var y = 0; y < MATCH_H; y++) {
+      var o = y * Mb * 4, sum = 0, keep = !(y & 1) && (y >> 1) < rows, tr = (y >> 1) * Mb;
+      for (var x = 0; x < Mb; x++) {
+        var i = o + x * 4, g = (px[i] * 2 + px[i + 1] * 5 + px[i + 2]) / 8;
+        sum += g; if (keep) tex[tr + x] = g;
+      }
+      prof[y] = sum / Mb;
+    }
+    tex = removeShading(tex, Mb, rows, 5);
+    prof = removeShading(prof, MATCH_H, 1, 10);
+    var sharp = 0;
+    for (var j = 0; j < tex.length; j++) sharp += tex[j] < 0 ? -tex[j] : tex[j];
+    return { tex: tex, prof: prof, sharp: sharp / tex.length };
+  }
+
+  function panoStep(R) {
+    if (!pano || pano.off || pano.full) return;
+    var deg = tracker.peak;
+    if (!pano.mode) {
+      if (deg < 12 || deg - pano.lastTry < 4) return;
+      pano.lastTry = deg;
+      if (!panoFindDirection(R, deg)) return;
+    }
+    if (deg - pano.lastDeg < PANO_STEP) return;
+    pano.lastDeg = deg;
+    panoGrab(panoSource().el);
+    var b = panoBand(), perDeg = pano.pxPerDeg || pano.guess, dy = 0;
+    // up-and-down movement since the last slice, from the row profile (weld edges show up well here)
+    var pm = bestShift(pano.key.prof, b.prof, MATCH_H, 1, -16, 16, 0);
+    if (pm.ok) dy = pm.s;
+    // sideways movement, followed in small moves so a repeating pattern like weld ripples can't be mistaken for a bigger jump
+    var lo = Math.max(-3, Math.floor(pano.track.s) - 3);
+    var hi = Math.min(pano.maxS, Math.ceil(pano.track.s) + Math.max(8, Math.ceil(perDeg * (deg - pano.track.deg) * 3) + 3));
+    var m = bestShift(pano.key.tex, b.tex, pano.Mb, pano.rows, lo, hi, Math.round(dy / 2));
+    var matched = m.ok && m.s > 0.5, sNow;
+    if (matched) { sNow = m.s; pano.track = { s: m.s, deg: deg }; }
+    else sNow = pano.track.s + perDeg * (deg - pano.track.deg);       // too plain to match: go by the turn sensor
+    // keep the sharpest matched frame of this stretch as the one to cut the slice from
+    if (sNow >= pano.minS) {
+      var c = pano.cand;
+      if (!c || (matched && (!c.matched || b.sharp > c.sharp))) {
+        pano.cctx.drawImage(pano.work, 0, 0);
+        pano.cand = { s: sNow, dy: pm.ok ? dy : 0, band: b, deg: deg, matched: matched, sharp: b.sharp };
+      }
+    }
+    if (pano.cand && (sNow >= pano.tgt || deg - pano.keyDeg >= 25)) panoCommit(sNow, deg);
+    else if (!pano.cand && deg - pano.keyDeg >= 25) { pano.key = b; pano.keyDeg = deg; pano.track = { s: 0, deg: deg }; }
+  }
+
+  function panoShrink() {
+    var k = pano.k, w = Math.max(2, Math.ceil(pano.x * k)), h = Math.ceil(pano.CH * k);
+    var t = newCanvas(Math.ceil(w / 2), Math.ceil(h / 2)), tx = t.getContext('2d');
+    tx.imageSmoothingQuality = 'high';
+    tx.drawImage(pano.cv, 0, 0, w, h, 0, 0, t.width, t.height);
+    pano.ctx.clearRect(0, 0, pano.cv.width, pano.cv.height);
+    pano.ctx.drawImage(t, 0, 0);
+    pano.k = k / 2;
+  }
+
+  function panoCommit(sNow, deg) {
+    var c = pano.cand, W = pano.W, H = pano.H;
+    var sFull = Math.max(1, Math.min(Math.round(c.s * pano.f), W / 2 - 48));
+    while ((pano.x + sFull) * pano.k > pano.capW) {
+      if (pano.k <= 0.25) { pano.full = true; return; }
+      panoShrink();                                   // very long panorama: halve its scale and carry on
+    }
+    pano.offY = Math.max(-pano.MARG, Math.min(pano.MARG, pano.offY + Math.round(c.dy * pano.f)));
+    if (pano.offY < pano.minOff) pano.minOff = pano.offY;
+    if (pano.offY > pano.maxOff) pano.maxOff = pano.offY;
+    // the slice, with a soft left edge that blends over the end of the picture so far
+    var F = pano.x > 0 ? Math.min(48, sFull) : 0, sw = sFull + F, t = pano.tctx, k = pano.k;
+    t.globalCompositeOperation = 'copy';
+    t.drawImage(pano.candCv, W / 2 - sFull - F, 0, sw, H, 0, 0, sw, H);
+    if (F) {
+      t.globalCompositeOperation = 'destination-in';
+      var g = t.createLinearGradient(0, 0, F, 0);
+      g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,1)');
+      t.fillStyle = g; t.fillRect(0, 0, sw, H);
+    }
+    t.globalCompositeOperation = 'source-over';
+    pano.ctx.drawImage(pano.tc, 0, 0, sw, H, (pano.x - F) * k, (pano.MARG + pano.offY) * k, sw * k, H * k);
+    pano.x += sFull; pano.strips++;
+    if (c.matched) {
+      pano.matched++;
+      var r = c.s / (c.deg - pano.keyDeg);
+      if (r > 0 && isFinite(r)) pano.pxPerDeg = pano.pxPerDeg ? pano.pxPerDeg * 0.7 + r * 0.3 : r;
+    }
+    pano.marks.push([c.deg, pano.x]);
+    pano.key = c.band; pano.keyDeg = c.deg; pano.track = { s: Math.max(0, sNow - c.s), deg: deg }; pano.cand = null;
+  }
+
+  // The finished picture: the panorama, a degree ruler under it and a line saying how it was made.
+  function panoFinish() {
+    if (!pano || !pano.mode || pano.x * pano.k < 24) return null;
+    var k = pano.k, W = Math.round(pano.x * k), H = pano.H;
+    var top = pano.MARG + pano.maxOff, bot = pano.MARG + H + pano.minOff;      // rows every slice covers
+    if (bot - top < H * 0.6) { top = pano.MARG + pano.minOff; bot = pano.MARG + H + pano.maxOff; }
+    var sy = Math.round(top * k), sh = Math.max(8, Math.round((bot - top) * k));
+    var RUL = Math.max(54, Math.round(sh * 0.07)), fs = Math.round(RUL * 0.34);
+    var out = newCanvas(W, sh + RUL), c = out.getContext('2d'), flip = pano.mode === 'left';
+    c.fillStyle = '#12161b'; c.fillRect(0, 0, W, sh + RUL);
+    if (flip) { c.save(); c.translate(W, 0); c.scale(-1, 1); }
+    c.drawImage(pano.cv, 0, sy, W, sh, 0, 0, W, sh);
+    if (flip) c.restore();
+    var marks = pano.marks, last = marks[marks.length - 1][0];
+    c.font = '600 ' + fs + 'px "Barlow Condensed", "Arial Narrow", Arial, sans-serif';
+    c.textBaseline = 'alphabetic'; c.fillStyle = '#e8ecef'; c.strokeStyle = '#e8ecef'; c.lineWidth = Math.max(2, Math.round(fs / 10));
+    var pad = fs * 1.2;
+    for (var d = 0; d <= last + 0.5; d += 30) {
+      var x = 0;
+      for (var i = 1; i < marks.length; i++) {
+        if (marks[i][0] >= d) {
+          var a = marks[i - 1], b = marks[i], u = b[0] > a[0] ? (d - a[0]) / (b[0] - a[0]) : 0;
+          x = a[1] + (b[1] - a[1]) * u; break;
+        }
+        x = marks[i][1];
+      }
+      x *= k;
+      if (flip) x = W - x;
+      x = Math.max(1, Math.min(W - 1, x));
+      c.beginPath(); c.moveTo(x, sh); c.lineTo(x, sh + RUL * 0.2); c.stroke();
+      c.textAlign = x < pad ? 'left' : x > W - pad ? 'right' : 'center';
+      c.fillText(d + '°', x < pad ? 2 : x > W - pad ? W - 2 : x, sh + RUL * 0.58);
+    }
+    // how it was made, small, so a saved picture carries it
+    c.font = '500 ' + Math.round(fs * 0.62) + 'px "Barlow", Arial, sans-serif';
+    c.textAlign = 'left'; c.fillStyle = '#97a3af';
+    pano.info = pano.srcW + ' x ' + pano.srcH + ' frames, ' + pano.strips + ' slices, ' + pano.matched + ' matched, direction ' + pano.mode + ' by ' + pano.by
+      + (k < 1 ? ', scale ' + k : '') + (pano.full ? ', cut short' : '');
+    c.fillText(pano.info, 4, sh + RUL * 0.93);
+    return out;
+  }
+
+  // ---------- sensors ----------
+  function onOrientation(e) {
+    if (e.alpha == null || e.beta == null || e.gamma == null) return;
+    motionSeen = true;
+    latestR = rotationFromEuler(e.alpha, e.beta, e.gamma);
+    if (state === 'recording' && !practice) feed(latestR);
+  }
+
+  function feed(R) {
+    var now = performance.now();
+    tracker.push(R, now);
+    try { panoStep(R); } catch (e) { pano = null; }
+    var p = tracker.peak;
+    if (now - pace.t >= 500) { pace.v = pace.t ? (p - pace.deg) / ((now - pace.t) / 1000) : 0; pace.t = now; pace.deg = p; }
+    while (nextFrameAt <= FULL && p >= nextFrameAt) { grabFrame(nextFrameAt, (now - runStart) / 1000); nextFrameAt += 15; }
+    if (p >= FULL && !finishTimer) finishTimer = setTimeout(finish, 900);
+  }
+
+  async function start() {
+    state = 'starting'; primary.disabled = true; secondary.disabled = true;
+    say('Asking for the camera and motion sensors.');
+    // Motion first: iOS only shows this prompt straight from a tap.
+    var motionPerm = 'granted';
+    var DOE = window.DeviceOrientationEvent;
+    if (DOE && typeof DOE.requestPermission === 'function') {
+      try { motionPerm = await DOE.requestPermission(); } catch (e) { motionPerm = 'denied'; }
+    }
+    if (!listening) { window.addEventListener('deviceorientation', onOrientation); listening = true; }
+
+    var camError = null;
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('unsupported');
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+      });
+      cam.srcObject = stream;
+      try { await cam.play(); } catch (e) {}
+    } catch (e) { camError = e; }
+
+    if (motionPerm === 'granted' && !motionSeen) await new Promise(function (r) { setTimeout(r, 1500); });
+    var motionOk = motionPerm === 'granted' && motionSeen;
+    setChip(chipCam, camError ? 'blocked' : 'on');
+    setChip(chipMotion, motionOk ? 'on' : 'blocked');
+    primary.disabled = false; secondary.disabled = false;
+
+    if (!camError && motionOk) { practice = false; toReady(); return; }
+    lightBtn.hidden = true;
+
+    state = 'blocked';
+    var framed = false; try { framed = window.self !== window.top; } catch (e) { framed = true; }
+    var what = camError && !motionOk ? 'the camera or the motion sensors' : camError ? 'the camera' : 'the motion sensors';
+    var why;
+    if (framed) why = 'This page is open inside a frame that blocks them. Opened from its own https address in Safari, it can ask for both.';
+    else if (!window.isSecureContext) why = 'They only work on an https address.';
+    else if (camError && camError.message === 'unsupported') why = 'This browser has no camera access for web pages.';
+    else if (!motionOk && motionPerm !== 'granted') why = 'Motion access was refused. Close this tab, open the page again and tap Allow.';
+    else if (!motionOk) why = 'This device is not reporting any motion, which is normal on a computer.';
+    else why = 'Camera access was refused. Allow the camera for this site in the browser settings, then try again.';
+    say('Can\'t reach ' + what + '. ' + why, 'warn');
+    primary.textContent = 'Practice without camera';
+    secondary.textContent = 'Try again';
+    secondary.hidden = false;
+  }
+
+  function toReady() {
+    state = 'ready';
+    tracker = null; lastResult = null;
+    result.hidden = true; stage.hidden = false; panel.hidden = false;
+    howto.hidden = true; badge.hidden = true;
+    sim.hidden = !practice; cam.hidden = practice;
+    degEl.textContent = '0';
+    if (practice) {
+      badge.hidden = false; badge.dataset.kind = 'practice'; badge.textContent = 'PRACTICE';
+      say('Practice run with a drawn pipe. Tap Record, then drag sideways across the picture to walk around it.');
+      primary.textContent = 'Record practice run';
+      secondary.textContent = 'Leave practice';
+    } else {
+      say('Put the weld in the centre circle, then tap Record and walk once around the pipe.');
+      primary.textContent = 'Record';
+      secondary.textContent = 'Turn camera off';
+    }
+    lightBtn.hidden = practice || !lightTrack();
+    secondary.hidden = false;
+  }
+
+  function pickMime() {
+    if (!window.MediaRecorder) return null;
+    var list = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+    for (var i = 0; i < list.length; i++) {
+      try { if (MediaRecorder.isTypeSupported(list[i])) return list[i]; } catch (e) {}
+    }
+    return '';
+  }
+
+  async function record() {
+    state = 'recording';
+    tracker = createTracker(); frames = []; nextFrameAt = 0; chunks = []; videoBlob = null; pano = null; panoOut = null; panoBlob = null;
+    if (videoUrl) { URL.revokeObjectURL(videoUrl); videoUrl = null; }
+    runStart = performance.now(); finishTimer = null; pace = { t: 0, deg: 0, v: 0 };
+    badge.hidden = false;
+    primary.textContent = 'Finish'; secondary.hidden = true;
+    if (practice) {
+      badge.dataset.kind = 'practice';
+      drawSim();
+      try { panoStart(); } catch (e) { pano = null; }
+      feed(simR());
+    } else {
+      badge.dataset.kind = 'rec';
+      recorder = null;
+      var mime = pickMime();
+      if (mime !== null) {
+        try {
+          recorder = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 8000000 } : undefined);
+          recorder.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
+          recorder.start(1000);
+        } catch (e) { recorder = null; }
+      }
+      try { panoStart(); } catch (e) { pano = null; }
+      if (latestR) feed(latestR);
+      try { if (navigator.wakeLock) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
+    }
+  }
+
+  async function finish() {
+    if (state !== 'recording') return;
+    state = 'result';
+    clearTimeout(finishTimer); finishTimer = null;
+    var seconds = (performance.now() - runStart) / 1000;
+    try { if (wakeLock) { await wakeLock.release(); } } catch (e) {}
+    wakeLock = null;
+    if (!practice && recorder && recorder.state !== 'inactive') {
+      await new Promise(function (res) {
+        var done = false, end = function () { if (!done) { done = true; res(); } };
+        recorder.onstop = end; setTimeout(end, 4000);
+        try { recorder.stop(); } catch (e) { end(); }
+      });
+      if (chunks.length) videoBlob = new Blob(chunks, { type: (recorder.mimeType || 'video/mp4').split(';')[0] });
+    }
+    try { panoOut = panoFinish(); } catch (e) { panoOut = null; }
+    lastResult = { verdict: judge(tracker.peak, tracker.reversals, seconds), seconds: seconds, reversals: tracker.reversals, log: tracker.log.slice(), practice: practice, hadRecorder: !!recorder };
+    showResult();
+  }
+
+  function showResult() {
+    var r = lastResult, v = r.verdict;
+    stage.hidden = true; panel.hidden = true; result.hidden = false; result.scrollTop = 0;
+    $('resPill').dataset.v = v.pass ? 'pass' : 'fail';
+    $('resPill').textContent = v.pass ? 'Full circle' : 'Incomplete';
+    $('resBig').textContent = v.pass ? '360°' : Math.round(v.got) + '° of 360°';
+    $('resLine').textContent = v.line + (r.practice ? ' Practice run, nothing was filmed.' : '');
+    $('stSwept').textContent = Math.round(v.got) + '°';
+    $('stTime').textContent = r.seconds.toFixed(1) + ' s';
+    $('stBack').textContent = r.reversals;
+    var rc = $('resRing'), ctx = rc.getContext('2d');
+    ctx.clearRect(0, 0, rc.width, rc.height);
+    drawRing(ctx, rc.width / 2, rc.height / 2, rc.width * 0.33, rc.width * 0.085, v.got, v.pass ? null : { head: true, headColor: '#ef6a4c' });
+
+    var view = $('panoView'), pnote = $('panoNote');
+    view.textContent = ''; panoBlob = null;
+    if (panoOut) {
+      view.hidden = false; view.appendChild(panoOut); $('savePano').hidden = false;
+      var byPic = pano.matched, bySensor = pano.strips - pano.matched;
+      pnote.textContent = 'Stitched from ' + pano.strips + ' slices, each cut from the sharpest frame of its stretch of the lap and blended at the joins. '
+        + (bySensor === 0 ? 'Every slice was placed by matching the picture.'
+          : byPic === 0 ? 'The picture was too plain to match, so the turn sensor set the spacing and it may look stretched or squeezed.'
+          : byPic + ' were placed by matching the picture and ' + bySensor + ' by the turn sensor, where the picture was too plain to match.')
+        + ' Frames were ' + pano.srcW + ' by ' + pano.srcH + '.'
+        + (pano.k < 1 ? ' The panorama was long, so it was scaled down to fit.' : '')
+        + (pano.turned ? ' The screen was turned during the lap, so the panorama may run backwards.' : '')
+        + (pano.full ? ' It reached its size limit before the lap ended.' : '')
+        + (!r.practice && r.seconds < 20 ? ' This lap took ' + Math.round(r.seconds) + ' seconds. A slower lap, about half a minute, gives a sharper picture.' : '')
+        + ' Tap the picture to zoom in.';
+      view.classList.remove('zoom');
+      try { panoOut.toBlob(function (b) { panoBlob = b; }, 'image/jpeg', 0.92); } catch (e) {}
+    } else {
+      view.hidden = true; $('savePano').hidden = true;
+      pnote.textContent = 'No panorama this time. The phone has to turn at least a little way round the pipe to make one.';
+    }
+
+    var strip = $('strip'); strip.textContent = '';
+    frames.forEach(function (f) {
+      var fig = document.createElement('figure'), cap = document.createElement('figcaption');
+      cap.textContent = f.deg + '° · ' + f.seconds.toFixed(1) + ' s';
+      fig.appendChild(f.canvas); fig.appendChild(cap); strip.appendChild(fig);
+    });
+    $('stripNote').textContent = frames.length
+      ? 'One frame for every 15° the phone turned, ' + frames.length + ' in all' + (r.practice ? ', taken from the drawn pipe.' : '.')
+      : 'No frames were taken.';
+
+    var box = $('videoBox'), review = $('review');
+    box.hidden = r.practice;
+    if (!r.practice) {
+      if (videoBlob) {
+        videoUrl = URL.createObjectURL(videoBlob);
+        review.hidden = false; review.src = videoUrl;
+        $('videoNote').textContent = (videoBlob.size / 1048576).toFixed(1) + ' MB, ' + videoBlob.type + '. It stays on this phone until you save it.';
+        $('saveBtn').hidden = false;
+      } else {
+        review.hidden = true; review.removeAttribute('src');
+        $('videoNote').textContent = r.hadRecorder ? 'The recording came back empty.' : 'This browser can\'t record video from a web page, so only the turn check ran.';
+        $('saveBtn').hidden = true;
+      }
+    }
+    $('logNote').textContent = 'Seconds and degrees through the recording, ' + r.log.length + ' rows, so any moment in the video can be matched to a place on the weld.';
+  }
+
+  var lightBtn = $('lightBtn');
+  function lightTrack() {
+    try {
+      var t = stream && stream.getVideoTracks()[0];
+      return t && t.getCapabilities && t.getCapabilities().torch ? t : null;
+    } catch (e) { return null; }
+  }
+  function setLight(on) {
+    var t = lightTrack();
+    if (!t) { lightBtn.hidden = true; return; }
+    t.applyConstraints({ advanced: [{ torch: on }] }).then(function () {
+      lightOn = on; lightBtn.setAttribute('aria-pressed', on ? 'true' : 'false'); lightBtn.textContent = on ? 'Light on' : 'Light off';
+    }, function () { lightBtn.hidden = true; });
+  }
+  lightBtn.addEventListener('click', function (e) { e.stopPropagation(); setLight(!lightOn); });
+
+  function stopCamera() {
+    lightOn = false; lightBtn.hidden = true; lightBtn.setAttribute('aria-pressed', 'false'); lightBtn.textContent = 'Light off';
+    if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; }
+    cam.srcObject = null;
+    setChip(chipCam, 'off');
+  }
+
+  function toIdle() {
+    state = 'idle'; practice = false; tracker = null;
+    result.hidden = true; stage.hidden = false; panel.hidden = false;
+    howto.hidden = false; badge.hidden = true; sim.hidden = true; cam.hidden = false; lightBtn.hidden = true;
+    degEl.textContent = '0';
+    say('A full ring is a pass. Stopping short or turning back shows how far you got.');
+    primary.textContent = 'Start camera and sensors';
+    secondary.textContent = 'Practice without camera'; secondary.hidden = false;
+  }
+
+  function startPractice() { if (stream) stopCamera(); practice = true; simAngle = 0; simFlat = location.hash === '#flat'; toReady(); }
+
+  // ---------- controls ----------
+  primary.addEventListener('click', function () {
+    if (state === 'idle') start();
+    else if (state === 'blocked') startPractice();
+    else if (state === 'ready') record();
+    else if (state === 'recording') finish();
+  });
+  secondary.addEventListener('click', function () {
+    if (state === 'idle') startPractice();
+    else if (state === 'blocked') { stopCamera(); setChip(chipMotion, 'off'); toIdle(); start(); }
+    else if (state === 'ready') { if (!practice) stopCamera(); toIdle(); }
+  });
+  $('again').addEventListener('click', function () {
+    if (practice || stream) toReady(); else toIdle();
+  });
+
+  function stamp() { return new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-'); }
+  async function saveBlob(blob, name, note) {
+    try {
+      var file = new File([blob], name, { type: blob.type });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); return; }
+    } catch (e) { if (e && e.name === 'AbortError') return; }
+    try {
+      var url = URL.createObjectURL(blob), a = document.createElement('a');
+      a.href = url; a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+    } catch (e) { note.textContent = 'Couldn\'t save from here. Press and hold the picture or video to save it.'; }
+  }
+  $('saveBtn').addEventListener('click', function () {
+    if (!videoBlob) return;
+    saveBlob(videoBlob, 'weld-circle-' + stamp() + (videoBlob.type.indexOf('webm') >= 0 ? '.webm' : '.mp4'), $('videoNote'));
+  });
+  $('panoView').addEventListener('click', function () { this.classList.toggle('zoom'); });
+  $('savePano').addEventListener('click', function () {
+    if (!panoBlob) { $('panoNote').textContent = 'The panorama picture isn\'t ready to save yet. Try again in a moment.'; return; }
+    saveBlob(panoBlob, 'weld-panorama-' + stamp() + '.jpg', $('panoNote'));
+  });
+
+  $('copyLog').addEventListener('click', function () {
+    if (!lastResult) return;
+    var text = 'seconds,degrees\n' + lastResult.log.map(function (r) { return r[0].toFixed(2) + ',' + Math.round(r[1]); }).join('\n');
+    var note = $('logNote');
+    var fail = function () { note.textContent = 'Couldn\'t copy the turn log from this page.'; };
+    try { navigator.clipboard.writeText(text).then(function () { note.textContent = 'Turn log copied, ' + lastResult.log.length + ' rows.'; }, fail); } catch (e) { fail(); }
+  });
+
+  // practice: drag sideways (or use the arrow keys) to turn
+  stage.addEventListener('pointerdown', function (e) { if (practice) { dragX = e.clientX; try { stage.setPointerCapture(e.pointerId); } catch (x) {} } });
+  stage.addEventListener('pointermove', function (e) {
+    if (!practice || dragX == null) return;
+    var w = stage.clientWidth || 300;
+    turnSim((e.clientX - dragX) / w * 150); dragX = e.clientX;
+  });
+  ['pointerup', 'pointercancel'].forEach(function (n) { stage.addEventListener(n, function () { dragX = null; }); });
+  window.addEventListener('keydown', function (e) {
+    if (!practice || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+    e.preventDefault(); turnSim(e.key === 'ArrowRight' ? 5 : -5);
+  });
+  function turnSim(d) {
+    simAngle += d;
+    if (state === 'recording') { drawSim(); feed(simR()); }
+  }
+
+  document.addEventListener('visibilitychange', function () { if (document.hidden && state === 'recording') finish(); });
+
+  // ---------- frame loop ----------
+  function tick() {
+    if (state !== 'result') {
+      if (practice) drawSim();
+      drawOverlay();
+      if (state === 'recording') {
+        var s = (performance.now() - runStart) / 1000, d = tracker.swept, p = tracker.peak;
+        degEl.textContent = Math.floor(Math.max(0, Math.min(FULL, d)));
+        badge.textContent = (practice ? 'PRACTICE ' : 'REC ') + fmtTime(s);
+        if (p >= FULL) say('Full circle. Finishing.', 'good');
+        else if (tracker.backing) say('Going backwards. Keep walking the way you started.', 'warn');
+        else if (p >= PASS_AT) say('Nearly there, close the circle.', 'good');
+        else if (!practice && pace.v > 14 && performance.now() - pace.t < 1500) say('Slow down for a sharper panorama.', 'warn');
+        else if (p < 5 && s > 4) say(practice ? 'Drag sideways across the picture to walk around the pipe.' : 'The phone isn\'t turning yet. Walk around the pipe with the weld in the circle.');
+        else say(practice ? 'Keep dragging the same way until the ring is full.' : 'Keep the weld in the circle and keep walking the same way.');
+      }
+    }
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
