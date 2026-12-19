@@ -503,7 +503,8 @@ function judge(peak, reversals, seconds) {
   var tracker = null, runStart = 0, frames = [], nextFrameAt = 0, finishTimer = null, wakeLock = null;
   var simAngle = 0, dragX = null, lastResult = null;
   var pano = null, panoOut = null, panoBlob = null;
-  var simFlat = false, pace = { t: 0, deg: 0, v: 0 }, lightOn = false;
+  var simFlat = false, pace = { t: 0, deg: 0, v: 0 }, lightOn = false, panoErr = '';
+  function panoFail(e) { panoErr = String((e && e.message) || e).slice(0, 160); pano = null; }
 
   var TINT = [  // heat-tint colours steel takes on as it gets hotter
     [0, [240, 220, 140]], [0.2, [227, 182, 87]], [0.42, [184, 118, 58]],
@@ -886,7 +887,7 @@ function judge(peak, reversals, seconds) {
   function feed(R) {
     var now = performance.now();
     tracker.push(R, now);
-    try { panoStep(R); } catch (e) { pano = null; }
+    try { panoStep(R); } catch (e) { panoFail(e); }
     var p = tracker.peak;
     if (now - pace.t >= 500) { pace.v = pace.t ? (p - pace.deg) / ((now - pace.t) / 1000) : 0; pace.t = now; pace.deg = p; }
     while (nextFrameAt <= FULL && p >= nextFrameAt) { grabFrame(nextFrameAt, (now - runStart) / 1000); nextFrameAt += 15; }
@@ -972,7 +973,7 @@ function judge(peak, reversals, seconds) {
 
   async function record() {
     state = 'recording';
-    tracker = createTracker(); frames = []; nextFrameAt = 0; chunks = []; videoBlob = null; pano = null; panoOut = null; panoBlob = null;
+    tracker = createTracker(); frames = []; nextFrameAt = 0; chunks = []; videoBlob = null; pano = null; panoOut = null; panoBlob = null; panoErr = '';
     if (videoUrl) { URL.revokeObjectURL(videoUrl); videoUrl = null; }
     runStart = performance.now(); finishTimer = null; pace = { t: 0, deg: 0, v: 0 };
     badge.hidden = false;
@@ -980,7 +981,7 @@ function judge(peak, reversals, seconds) {
     if (practice) {
       badge.dataset.kind = 'practice';
       drawSim();
-      try { panoStart(); } catch (e) { pano = null; }
+      try { panoStart(); } catch (e) { panoFail(e); }
       feed(simR());
     } else {
       badge.dataset.kind = 'rec';
@@ -993,7 +994,7 @@ function judge(peak, reversals, seconds) {
           recorder.start(1000);
         } catch (e) { recorder = null; }
       }
-      try { panoStart(); } catch (e) { pano = null; }
+      try { panoStart(); } catch (e) { panoFail(e); }
       if (latestR) feed(latestR);
       try { if (navigator.wakeLock) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
     }
@@ -1014,7 +1015,7 @@ function judge(peak, reversals, seconds) {
       });
       if (chunks.length) videoBlob = new Blob(chunks, { type: (recorder.mimeType || 'video/mp4').split(';')[0] });
     }
-    try { panoOut = panoFinish(); } catch (e) { panoOut = null; }
+    try { panoOut = panoFinish(); } catch (e) { panoOut = null; panoErr = String((e && e.message) || e).slice(0, 160); }
     lastResult = { verdict: judge(tracker.peak, tracker.reversals, seconds), seconds: seconds, reversals: tracker.reversals, log: tracker.log.slice(), practice: practice, hadRecorder: !!recorder };
     showResult();
   }
@@ -1052,7 +1053,11 @@ function judge(peak, reversals, seconds) {
       try { panoOut.toBlob(function (b) { panoBlob = b; }, 'image/jpeg', 0.92); } catch (e) {}
     } else {
       view.hidden = true; $('savePano').hidden = true;
-      pnote.textContent = 'No panorama this time. The phone has to turn at least a little way round the pipe to make one.';
+      pnote.textContent = 'No panorama this time. '
+        + (panoErr ? 'The page hit a problem while building it: ' + panoErr
+          : pano && pano.off ? 'The phone was twisting about its lens, not circling the pipe.'
+          : pano && !pano.mode ? 'The phone has to turn at least a little way round the pipe to make one.'
+          : 'Too little of the pipe went past the camera to make one.');
     }
 
     var strip = $('strip'); strip.textContent = '';
