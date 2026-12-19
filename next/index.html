@@ -377,26 +377,50 @@ function growthDirection(axis) {
 }
 
 // How many columns the picture moved between two grey bands of the same
-// size (w columns, h rows, each with its average taken off). cur[x] lines up
-// with key[x + s]. ok is false when the picture has too little detail.
-function bestShift(key, cur, w, h, maxS) {
-  var MIN = -3, costs = [], best = Infinity, bestS = 0, sum = 0;
-  for (var s = MIN; s <= maxS; s++) {
+// size (w columns, h rows, slow shading already taken out). cur[x] lines up
+// with key[x + s]; only shifts from minS to maxS are tried. ok is false when
+// the picture has too little detail, or the best fit is at the edge of the
+// range tried.
+function bestShift(key, cur, w, h, minS, maxS) {
+  var costs = [], best = Infinity, bestS = minS;
+  for (var s = minS; s <= maxS; s++) {
     var x0 = Math.max(0, -s), x1 = Math.min(w, w - s), acc = 0;
     for (var y = 0; y < h; y++) {
       var row = y * w;
       for (var x = x0; x < x1; x++) { var d = cur[row + x] - key[row + x + s]; acc += d < 0 ? -d : d; }
     }
     var c = acc / ((x1 - x0) * h);
-    costs.push(c); sum += c;
+    costs.push(c);
     if (c < best) { best = c; bestS = s; }
   }
-  var mean = sum / costs.length, i = bestS - MIN, sub = bestS;
+  // what two unrelated pictures with this much detail would score
+  var base = 0;
+  for (var k = 0; k < key.length; k++) base += (key[k] < 0 ? -key[k] : key[k]) + (cur[k] < 0 ? -cur[k] : cur[k]);
+  base /= key.length;
+  var i = bestS - minS, sub = bestS;
   if (i > 0 && i < costs.length - 1) {
     var l = costs[i - 1], r = costs[i + 1], den = l - 2 * best + r;
     if (den > 1e-6) sub = bestS + 0.5 * (l - r) / den;
   }
-  return { s: sub, ok: mean > 1.5 && best < 0.6 * mean && bestS < maxS };
+  return { s: sub, ok: base > 1.2 && best < 0.55 * base && bestS > minS && bestS < maxS };
+}
+
+// Takes slow left-to-right shading out of each row of a grey band, leaving
+// the fine detail that moves with the pipe surface. Shading and glare stay
+// put in the picture as the phone circles, and would otherwise look like
+// "no movement".
+function removeShading(band, w, h, radius) {
+  var out = new Float32Array(band.length), pre = new Float64Array(w + 1);
+  for (var y = 0; y < h; y++) {
+    var row = y * w;
+    pre[0] = 0;
+    for (var x = 0; x < w; x++) pre[x + 1] = pre[x] + band[row + x];
+    for (var x2 = 0; x2 < w; x2++) {
+      var a = Math.max(0, x2 - radius), b = Math.min(w, x2 + radius + 1);
+      out[row + x2] = band[row + x2] - (pre[b] - pre[a]) / (b - a);
+    }
+  }
+  return out;
 }
 
 var PASS_AT = 350;   // degrees that count as a full circle
@@ -594,17 +618,15 @@ function judge(peak, reversals, seconds) {
 
   function panoBand() {
     var M = pano.M, rows = pano.rows, x0 = Math.round(pano.W / 2 - M / 2);
-    var px = pano.wctx.getImageData(x0, 0, M, PANO_H).data, out = new Float32Array(M * rows), sum = 0;
+    var px = pano.wctx.getImageData(x0, 0, M, PANO_H).data, out = new Float32Array(M * rows);
     for (var r = 0; r < rows; r++) {
       var y = Math.min(PANO_H - 1, r * pano.rowStep), o = y * M * 4;
       for (var x = 0; x < M; x++) {
         var i = o + x * 4, g = (px[i] * 2 + px[i + 1] * 5 + px[i + 2]) / 8;
-        out[r * M + x] = g; sum += g;
+        out[r * M + x] = g;
       }
     }
-    var mean = sum / out.length;
-    for (var j = 0; j < out.length; j++) out[j] -= mean;
-    return out;
+    return removeShading(out, M, rows, 8);
   }
 
   function panoSetup(R) {
@@ -634,7 +656,7 @@ function judge(peak, reversals, seconds) {
     pano.rowStep = 6; pano.rows = Math.floor(PANO_H / pano.rowStep);
     pano.guess = pano.W * 0.005;        // slice width per degree until a match gives a real figure
     panoDraw(pano.first); pano.first = null;
-    pano.key = panoBand(); pano.keyDeg = 0;
+    pano.key = panoBand(); pano.keyDeg = 0; pano.trackS = 0; pano.trackDeg = 0;
     return true;
   }
 
@@ -645,19 +667,24 @@ function judge(peak, reversals, seconds) {
     if (deg - pano.lastDeg < PANO_STEP) return;
     pano.lastDeg = deg;
     panoDraw(panoSource().el);
-    var cur = panoBand(), m = bestShift(pano.key, cur, pano.M, pano.rows, pano.maxS);
-    var dDeg = deg - pano.keyDeg, pred = pano.pxPerDeg * dDeg, s, matched = false;
-    if (m.ok && m.s > 0.5 && (!pred || (m.s < pred * 3 + 6 && m.s > pred / 3 - 6))) {
+    // Follow the movement since the last slice in small moves, so a repeating
+    // pattern like weld ripples can't be mistaken for a bigger jump.
+    var perDeg = pano.pxPerDeg || pano.guess, dDeg = deg - pano.keyDeg;
+    var lo = Math.max(-3, Math.floor(pano.trackS) - 3);
+    var hi = Math.min(pano.maxS, Math.ceil(pano.trackS) + Math.max(12, Math.ceil(perDeg * (deg - pano.trackDeg) * 3) + 4));
+    var cur = panoBand(), m = bestShift(pano.key, cur, pano.M, pano.rows, lo, hi), s, matched = false;
+    if (m.ok && m.s > 0.5) {
+      pano.trackS = m.s; pano.trackDeg = deg;
       if (m.s < COMMIT_PX && dDeg < 12) return;      // wait until the picture has moved further
       s = m.s; matched = true;
     } else if (dDeg >= 6) {
-      s = pred || pano.guess * dDeg;
+      s = pano.trackS + perDeg * (deg - pano.trackDeg);   // too plain to match: space it by the turn sensor
     } else return;
     s = Math.min(s, pano.W / 2 - 1);
     var x0 = Math.round(pano.xf), x1 = Math.round(pano.xf + s);
     if (x1 > PANO_CAP) { pano.full = true; return; }
     if (x1 > x0) pano.ctx.drawImage(pano.work, pano.W / 2 - s, 0, s, PANO_H, x0, 0, x1 - x0, PANO_H);
-    pano.xf += s; pano.key = cur; pano.keyDeg = deg; pano.strips++;
+    pano.xf += s; pano.key = cur; pano.keyDeg = deg; pano.trackS = 0; pano.trackDeg = deg; pano.strips++;
     if (matched) { pano.matched++; pano.pxPerDeg = pano.pxPerDeg ? pano.pxPerDeg * 0.7 + (s / dDeg) * 0.3 : s / dDeg; }
     pano.marks.push([deg, pano.xf]);
   }
@@ -794,6 +821,7 @@ function judge(peak, reversals, seconds) {
     primary.textContent = 'Finish'; secondary.hidden = true;
     if (practice) {
       badge.dataset.kind = 'practice';
+      drawSim();
       try { panoStart(); } catch (e) { pano = null; }
       feed(rotationFromEuler(simAngle, 90, 0));
     } else {
@@ -969,7 +997,7 @@ function judge(peak, reversals, seconds) {
   });
   function turnSim(d) {
     simAngle += d;
-    if (state === 'recording') feed(rotationFromEuler(simAngle, 90, 0));
+    if (state === 'recording') { drawSim(); feed(rotationFromEuler(simAngle, 90, 0)); }
   }
 
   document.addEventListener('visibilitychange', function () { if (document.hidden && state === 'recording') finish(); });
