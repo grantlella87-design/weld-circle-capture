@@ -418,44 +418,6 @@ function bestShift(key, cur, w, h, minS, maxS, dyRows, prefer, preferW) {
   return { s: sub, ok: base > 1.2 && best < 0.55 * base && bestS > minS && bestS < maxS, clear: best < 0.8 * rival };
 }
 
-// Takes slow shading out of a whole grey picture (both directions).
-function highpass2D(g, w, h, r) {
-  var tmp = new Float32Array(w * h), out = new Float32Array(w * h), pre = new Float64Array(Math.max(w, h) + 1), x, y, a, b;
-  for (y = 0; y < h; y++) {
-    pre[0] = 0;
-    for (x = 0; x < w; x++) pre[x + 1] = pre[x] + g[y * w + x];
-    for (x = 0; x < w; x++) { a = Math.max(0, x - r); b = Math.min(w, x + r + 1); tmp[y * w + x] = (pre[b] - pre[a]) / (b - a); }
-  }
-  for (x = 0; x < w; x++) {
-    pre[0] = 0;
-    for (y = 0; y < h; y++) pre[y + 1] = pre[y] + tmp[y * w + x];
-    for (y = 0; y < h; y++) { a = Math.max(0, y - r); b = Math.min(h, y + r + 1); out[y * w + x] = g[y * w + x] - (pre[b] - pre[a]) / (b - a); }
-  }
-  return out;
-}
-
-// Which way, and how far, a small picture moved between two frames, trying
-// every shift up to `range` in both directions. cur[x, y] lines up with
-// key[x + dx, y + dy], so new picture comes in from the side (dx, dy) points to.
-function coarseShift2D(key, cur, w, h, range) {
-  var x0 = Math.floor(w / 4), x1 = Math.ceil(w * 3 / 4), y0 = Math.floor(h / 4), y1 = Math.ceil(h * 3 / 4);
-  range = Math.max(1, Math.min(range, x0, w - x1, y0, h - y1));
-  var base = 0, n = 0, x, y, v;
-  for (y = y0; y < y1; y += 2) for (x = x0; x < x1; x += 2) {
-    v = cur[y * w + x]; base += v < 0 ? -v : v;
-    v = key[y * w + x]; base += v < 0 ? -v : v; n++;
-  }
-  base /= n;
-  var best = Infinity, bx = 0, by = 0;
-  for (var dy = -range; dy <= range; dy++) for (var dx = -range; dx <= range; dx++) {
-    var acc = 0, off = dy * w + dx;
-    for (y = y0; y < y1; y += 2) { var row = y * w; for (x = x0; x < x1; x += 2) { var d = cur[row + x] - key[row + x + off]; acc += d < 0 ? -d : d; } }
-    if (acc < best) { best = acc; bx = dx; by = dy; }
-  }
-  best /= n;
-  return { dx: bx, dy: by, ok: base > 1.2 && best < 0.6 * base && Math.abs(bx) < range && Math.abs(by) < range };
-}
-
 // Takes slow left-to-right shading out of each row of a grey band, leaving
 // the fine detail that moves with the pipe surface. Shading and glare stay
 // put in the picture as the phone circles, and would otherwise look like
@@ -662,46 +624,47 @@ function judge(peak, reversals, seconds) {
     pano = { first: f, srcW: src.w, srcH: src.h, mode: null, off: false, lastTry: 0, lastDeg: 0, by: '' };
   }
 
-  // A small grey copy of a frame with shading taken out, for finding the direction.
-  function panoSmall(el, w, h) {
-    var c = newCanvas(w, h), x = c.getContext('2d', { willReadFrequently: true });
-    x.imageSmoothingQuality = 'high';
-    x.drawImage(el, 0, 0, w, h);
-    var px = x.getImageData(0, 0, w, h).data, g = new Float32Array(w * h);
-    for (var i = 0; i < g.length; i++) g[i] = (px[i * 4] * 2 + px[i * 4 + 1] * 5 + px[i * 4 + 2]) / 8;
-    return highpass2D(g, w, h, 6);
-  }
-
-  // Works out which side new pipe surface comes in from, by comparing the
-  // first frame with the current one. The turn sensor is the fallback.
-  function panoFindDirection(R, deg) {
-    var k = 200 / Math.max(pano.srcW, pano.srcH);
-    var w = Math.max(24, Math.round(pano.srcW * k)), h = Math.max(24, Math.round(pano.srcH * k));
-    var a = panoSmall(pano.first, w, h), b = panoSmall(panoSource().el, w, h);
-    var m = coarseShift2D(a, b, w, h, Math.floor(Math.min(w, h) / 4) - 1), mode = null, seed = 0;
-    if (m.ok && Math.max(Math.abs(m.dx), Math.abs(m.dy)) >= 3) {
-      if (Math.abs(m.dx) >= Math.abs(m.dy)) { mode = m.dx > 0 ? 'right' : 'left'; seed = Math.abs(m.dx) / w; }
-      else { mode = m.dy > 0 ? 'down' : 'up'; seed = Math.abs(m.dy) / h; }
-      pano.by = 'picture';
-    } else if (deg >= 30) {
-      var axis = tracker.axisIn(R);
-      if (axis && !practice) {
-        // If the screen has turned, the picture has turned with it.
-        var ang = (window.screen && screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle
-          : (typeof window.orientation === 'number' ? window.orientation : 0);
-        ang = ((Math.round(ang / 90) * 90) % 360 + 360) % 360;
-        if (ang === 180) axis = [-axis[0], -axis[1], axis[2]];
-        else if (ang === 90) axis = [-axis[1], axis[0], axis[2]];
-        else if (ang === 270) axis = [axis[1], -axis[0], axis[2]];
-        pano.turned = ang !== 0;
-      }
-      mode = axis ? growthDirection(axis) : null;
-      if (!mode) { pano.off = true; return false; }
-      pano.by = 'sensor';
-    } else return false;
+  // Which side new pipe surface comes in from. The turn sensor gives the first
+  // answer. The picture then gets a say: for the next stretch of the lap the
+  // page checks whether frames line up that way round or the opposite way, and
+  // turns the panorama round if the picture clearly says so.
+  function panoFindDirection(R) {
+    var axis = tracker.axisIn(R);
+    if (!axis) return false;
+    if (!practice) {
+      // If the screen has turned, the picture has turned with it.
+      var ang = (window.screen && screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle
+        : (typeof window.orientation === 'number' ? window.orientation : 0);
+      ang = ((Math.round(ang / 90) * 90) % 360 + 360) % 360;
+      if (ang === 180) axis = [-axis[0], -axis[1], axis[2]];
+      else if (ang === 90) axis = [-axis[1], axis[0], axis[2]];
+      else if (ang === 270) axis = [axis[1], -axis[0], axis[2]];
+      pano.turned = ang !== 0;
+    }
+    var mode = growthDirection(axis);
+    if (!mode) { pano.off = true; return false; }
     panoSetup(mode);
-    if (seed) { pano.track = { s: seed * pano.Mw, deg: deg }; pano.pxPerDeg = pano.track.s / deg; }
+    pano.by = 'sensor'; pano.deciding = true; pano.votes = 0;
     return true;
+  }
+  var OPPOSITE = { right: 'left', left: 'right', down: 'up', up: 'down' };
+
+  // One look at whether frames line up the way the sensor said or the other way round.
+  function panoDecide(b, deg) {
+    var pred = pano.guess * deg;
+    if (pred >= 4) {
+      var lo = Math.max(1, Math.floor(pred * 0.25) - 1), hi = Math.min(pano.maxS, Math.ceil(pred * 4) + 2);
+      if (hi - lo >= 2) {
+        var fwd = bestShift(pano.key.tex, b.tex, pano.Mb, pano.rows, lo, hi, 0, pred, pred);
+        var back = bestShift(b.tex, pano.key.tex, pano.Mb, pano.rows, lo, hi, 0, pred, pred);
+        if (fwd.ok && !back.ok) pano.votes++;
+        else if (back.ok && !fwd.ok) pano.votes--;
+      }
+    }
+    if (pano.votes <= -2) { panoSetup(OPPOSITE[pano.mode]); pano.by = 'picture'; pano.deciding = false; return false; }
+    if (pano.votes >= 2) { pano.by = 'sensor and picture'; pano.deciding = false; }
+    else if (deg >= 28) pano.deciding = false;
+    return !pano.deciding;
   }
 
   function panoSetup(mode) {
@@ -725,8 +688,8 @@ function judge(peak, reversals, seconds) {
     pano.minS = pano.Mw * 0.035; pano.tgt = Math.min(pano.Mw * 0.09, pano.maxS * 0.8);
     pano.guess = pano.Mw * 0.005;       // slice width per degree until a match gives a real figure
     pano.k = 1; pano.x = 0; pano.offY = 0; pano.minOff = 0; pano.maxOff = 0;
-    pano.marks = [[0, 0]]; pano.strips = 0; pano.matched = 0; pano.pxPerDeg = 0; pano.cand = null; pano.full = false;
-    panoGrab(pano.first); pano.first = null;
+    pano.marks = [[0, 0]]; pano.strips = 0; pano.matched = 0; pano.pxPerDeg = 0; pano.lastRate = 0; pano.miss = 0; pano.cand = null; pano.full = false;
+    panoGrab(pano.first);
     pano.key = panoBand(); pano.keyDeg = 0; pano.track = { s: 0, deg: 0 };
   }
 
@@ -768,34 +731,36 @@ function judge(peak, reversals, seconds) {
     if (!pano || pano.off || pano.full) return;
     var deg = tracker.peak;
     if (!pano.mode) {
-      if (deg < 12 || deg - pano.lastTry < 4) return;
-      pano.lastTry = deg;
-      if (!panoFindDirection(R, deg)) return;
+      if (deg < 12 || !panoFindDirection(R)) return;
     }
     if (deg - pano.lastDeg < PANO_STEP) return;
     pano.lastDeg = deg;
     panoGrab(panoSource().el);
-    var b = panoBand(), perDeg = pano.pxPerDeg || pano.guess, dy = 0;
+    var b = panoBand(), dy = 0;
+    if (pano.deciding) {
+      if (!panoDecide(b, deg)) return;      // still deciding, or just turned round (next look carries on)
+      pano.first = null;
+    }
     // up-and-down movement since the last slice, from the row profile (weld edges show up well here)
     var pm = bestShift(pano.key.prof, b.prof, MATCH_H, 1, -16, 16, 0);
     if (pm.ok) dy = pm.s;
-    // sideways movement since the last slice. Once the page knows how far the
-    // picture moves per degree, it looks around where the turn sensor says the
-    // picture should be; until then it looks everywhere and only trusts a fit
-    // that nothing else comes close to.
-    var pred = pano.track.s + perDeg * (deg - pano.track.deg), m, matched, dyR = Math.round(dy / 2);
-    if (pano.pxPerDeg) {
-      var half = Math.max(4, pred * 0.4 + 2);
-      m = bestShift(pano.key.tex, b.tex, pano.Mb, pano.rows, Math.max(-3, Math.floor(pred - half) - 1), Math.min(pano.maxS, Math.ceil(pred + half) + 1), dyR, pred, half);
-      matched = m.ok && m.s > 0.5;
-    } else {
-      m = bestShift(pano.key.tex, b.tex, pano.Mb, pano.rows, -3, pano.maxS, dyR);
-      matched = m.ok && m.clear && m.s > 0.5;
+    // sideways movement since the last slice. The page only looks once the turn
+    // sensor says the picture should have moved a few columns, and never looks
+    // near "no movement": glare, shading and the pipe's outline stay put in the
+    // picture as the phone circles and would win there. Fits nearer to where
+    // the sensor says the picture should be win ties, so weld ripples can't be
+    // mistaken for a jump of a whole ripple.
+    var rate0 = pano.pxPerDeg || pano.lastRate || pano.guess, dKey = deg - pano.keyDeg;
+    var pred = pano.track.s + rate0 * (deg - pano.track.deg), m = null, matched = false, sNow;
+    if (pred >= 3) {
+      var wdt, lo, hi;
+      if (pano.pxPerDeg) { wdt = Math.max(3, pred * 0.4 + 1); lo = Math.max(1, Math.floor(pred - wdt) - 1); hi = Math.min(pano.maxS, Math.ceil(pred + wdt) + 1); }
+      else { wdt = pred; lo = Math.max(1, Math.floor(pred * 0.25) - 1); hi = Math.min(pano.maxS, Math.ceil(pred * 4) + 2); }
+      if (hi - lo >= 2) { m = bestShift(pano.key.tex, b.tex, pano.Mb, pano.rows, lo, hi, Math.round(dy / 2), pred, wdt); matched = m.ok; }
     }
-    var sNow, dKey = deg - pano.keyDeg;
     if (matched) {
       sNow = m.s; pano.track = { s: m.s, deg: deg };
-      if (m.s >= 4 && dKey >= 2) { var rate = m.s / dKey; pano.pxPerDeg = pano.pxPerDeg ? pano.pxPerDeg * 0.8 + rate * 0.2 : rate; }
+      if (dKey >= 2) { var rate = m.s / dKey; pano.pxPerDeg = pano.pxPerDeg ? pano.pxPerDeg * 0.8 + rate * 0.2 : rate; pano.lastRate = pano.pxPerDeg; }
     } else sNow = pred;                                               // too plain to match: go by the turn sensor
     // keep the sharpest matched frame of this stretch as the one to cut the slice from
     if (sNow >= pano.minS) {
@@ -842,7 +807,8 @@ function judge(peak, reversals, seconds) {
     t.globalCompositeOperation = 'source-over';
     pano.ctx.drawImage(pano.tc, 0, 0, sw, H, (pano.x - F) * k, (pano.MARG + pano.offY) * k, sw * k, H * k);
     pano.x += sFull; pano.strips++;
-    if (c.matched) pano.matched++;
+    if (c.matched) { pano.matched++; pano.miss = 0; }
+    else if (++pano.miss >= 3) pano.pxPerDeg = 0;
     pano.marks.push([c.deg, pano.x]);
     pano.key = c.band; pano.keyDeg = c.deg; pano.track = { s: Math.max(0, sNow - c.s), deg: deg }; pano.cand = null;
   }
