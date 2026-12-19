@@ -175,8 +175,11 @@ button { font: inherit; color: inherit; }
 .strip figure { margin: 0; flex: 0 0 auto; }
 .strip canvas { display: block; width: 84px; height: 112px; border-radius: 6px; background: #07090b; }
 .strip figcaption { margin-top: 3px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: center; }
-.panobox { overflow-x: auto; border-radius: 8px; background: #07090b; }
-.panobox canvas { display: block; height: 250px; width: auto; max-width: none; }
+.panobox { overflow: auto; max-height: 74vh; border-radius: 8px; background: #07090b; }
+.panobox canvas { display: block; height: 46vh; min-height: 250px; width: auto; max-width: none; cursor: zoom-in; }
+.panobox.zoom canvas { height: 150vh; cursor: zoom-out; }
+.lightbtn { position: absolute; top: 10px; right: 10px; min-height: 36px; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--line); background: rgba(7, 9, 11, 0.72); font-weight: 600; font-size: 14px; cursor: pointer; }
+.lightbtn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .result video { display: block; width: 100%; max-height: 52vh; border-radius: 10px; background: #07090b; }
 .rowbtns { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
 
@@ -198,6 +201,7 @@ button { font: inherit; color: inherit; }
     <canvas id="sim" hidden></canvas>
     <canvas id="ring"></canvas>
     <div class="badge" id="badge" hidden></div>
+    <button class="lightbtn" id="lightBtn" type="button" aria-pressed="false" hidden>Light off</button>
     <div class="howto" id="howto">
       <ol>
         <li>Tap Start and allow the camera and motion sensors.</li>
@@ -378,21 +382,30 @@ function growthDirection(axis) {
 
 // How many columns the picture moved between two grey bands of the same
 // size (w columns, h rows, slow shading already taken out). cur[x] lines up
-// with key[x + s]; only shifts from minS to maxS are tried. ok is false when
-// the picture has too little detail, or the best fit is at the edge of the
-// range tried.
-function bestShift(key, cur, w, h, minS, maxS) {
-  var costs = [], best = Infinity, bestS = minS;
+// with key[x + s]; only shifts from minS to maxS are tried. dyRows says the
+// picture also moved that many rows (cur row y lines up with key row
+// y + dyRows). ok is false when the picture has too little detail, or the
+// best fit is at the edge of the range tried. When an expected shift is
+// given (prefer, with preferW as how far off is plausible), fits nearer to it
+// win ties, so a repeating pattern such as weld ripples is not mistaken for a
+// jump of a whole ripple. clear says no other shift fits nearly as well.
+function bestShift(key, cur, w, h, minS, maxS, dyRows, prefer, preferW) {
+  dyRows = dyRows || 0;
+  var y0 = Math.max(0, -dyRows), y1 = Math.min(h, h - dyRows);
+  var costs = [], best = Infinity, bestJ = Infinity, bestS = minS;
   for (var s = minS; s <= maxS; s++) {
     var x0 = Math.max(0, -s), x1 = Math.min(w, w - s), acc = 0;
-    for (var y = 0; y < h; y++) {
-      var row = y * w;
-      for (var x = x0; x < x1; x++) { var d = cur[row + x] - key[row + x + s]; acc += d < 0 ? -d : d; }
+    for (var y = y0; y < y1; y++) {
+      var rc = y * w, rk = (y + dyRows) * w + s;
+      for (var x = x0; x < x1; x++) { var d = cur[rc + x] - key[rk + x]; acc += d < 0 ? -d : d; }
     }
-    var c = acc / ((x1 - x0) * h);
+    var c = (x1 > x0 && y1 > y0) ? acc / ((x1 - x0) * (y1 - y0)) : Infinity;
     costs.push(c);
-    if (c < best) { best = c; bestS = s; }
+    var judged = prefer == null ? c : c * (1 + 0.3 * Math.min(2, Math.abs(s - prefer) / preferW));
+    if (judged < bestJ) { bestJ = judged; best = c; bestS = s; }
   }
+  var rival = Infinity;
+  for (var q = 0; q < costs.length; q++) if (Math.abs(q + minS - bestS) > 3 && costs[q] < rival) rival = costs[q];
   // what two unrelated pictures with this much detail would score
   var base = 0;
   for (var k = 0; k < key.length; k++) base += (key[k] < 0 ? -key[k] : key[k]) + (cur[k] < 0 ? -cur[k] : cur[k]);
@@ -400,9 +413,9 @@ function bestShift(key, cur, w, h, minS, maxS) {
   var i = bestS - minS, sub = bestS;
   if (i > 0 && i < costs.length - 1) {
     var l = costs[i - 1], r = costs[i + 1], den = l - 2 * best + r;
-    if (den > 1e-6) sub = bestS + 0.5 * (l - r) / den;
+    if (den > 1e-6 && isFinite(den)) sub = bestS + 0.5 * (l - r) / den;
   }
-  return { s: sub, ok: base > 1.2 && best < 0.55 * base && bestS > minS && bestS < maxS };
+  return { s: sub, ok: base > 1.2 && best < 0.55 * base && bestS > minS && bestS < maxS, clear: best < 0.8 * rival };
 }
 
 // Takes slow left-to-right shading out of each row of a grey band, leaving
@@ -458,6 +471,8 @@ function judge(peak, reversals, seconds) {
   var tracker = null, runStart = 0, frames = [], nextFrameAt = 0, finishTimer = null, wakeLock = null;
   var simAngle = 0, dragX = null, lastResult = null;
   var pano = null, panoOut = null, panoBlob = null;
+  var simFlat = false, pace = { t: 0, deg: 0, v: 0 }, lightOn = false, panoErr = '';
+  function panoFail(e) { panoErr = String((e && e.message) || e).slice(0, 160); pano = null; }
 
   var TINT = [  // heat-tint colours steel takes on as it gets hotter
     [0, [240, 220, 140]], [0.2, [227, 182, 87]], [0.42, [184, 118, 58]],
@@ -544,6 +559,8 @@ function judge(peak, reversals, seconds) {
   function drawSim() {
     fitCanvas(sim);
     var ctx = sim.getContext('2d'), w = sim.width, h = sim.height;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (simFlat) { ctx.translate(w, 0); ctx.rotate(Math.PI / 2); var sw0 = w; w = h; h = sw0; }
     var g = ctx.createLinearGradient(0, 0, 0, h);
     g.addColorStop(0, '#222b35'); g.addColorStop(1, '#141a20');
     ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
@@ -568,7 +585,9 @@ function judge(peak, reversals, seconds) {
         ctx.fillText(a + '°', 0, 0); ctx.restore();
       }
     }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
+  function simR() { return simFlat ? rotationFromEuler(0, 90 + simAngle, 0) : rotationFromEuler(simAngle, 90, 0); }
 
   function grabFrame(deg, seconds) {
     var c = document.createElement('canvas'); c.width = 168; c.height = 224;
@@ -583,13 +602,15 @@ function judge(peak, reversals, seconds) {
   }
 
   // ---------- panorama ----------
-  // Built like a rollout photo: each time the picture has moved a little, the
-  // slice at the middle of the frame is added to the end of one long image.
-  // How far the picture moved is measured by matching the middle of the frame
-  // against the last slice taken; where the picture is too plain to match,
-  // the turn sensor sets the spacing instead.
-  var PANO_H = 720, PANO_CAP = 12000, PANO_STEP = 1.5, COMMIT_PX = 8;
+  // Built like a rollout photo of the pipe. As the phone circles, the page
+  // keeps the sharpest frame from each short stretch of the lap and adds the
+  // slice at the middle of that frame to the end of one long picture, at the
+  // camera's full detail. Each slice is placed by matching the picture against
+  // the slice before it, sideways and up and down, and its join is blended.
+  // Where the picture is too plain to match, the turn sensor sets the spacing.
+  var PANO_STEP = 1.0, PANO_AREA = 15500000, MATCH_H = 300;
 
+  function newCanvas(w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
   function panoSource() {
     return practice ? { el: sim, w: sim.width, h: sim.height } : { el: cam, w: cam.videoWidth, h: cam.videoHeight };
   }
@@ -598,38 +619,16 @@ function judge(peak, reversals, seconds) {
     pano = null; panoOut = null; panoBlob = null;
     var src = panoSource();
     if (!src.w || !src.h) return;
-    var k = Math.min(1, 1280 / Math.max(src.w, src.h));
-    var f = document.createElement('canvas');
-    f.width = Math.round(src.w * k); f.height = Math.round(src.h * k);
-    f.getContext('2d').drawImage(src.el, 0, 0, f.width, f.height);
-    pano = { first: f, mode: null, off: false, xf: 0, key: null, keyDeg: 0, lastDeg: 0, pxPerDeg: 0, marks: [[0, 0]], strips: 0, matched: 0, full: false };
+    var f = newCanvas(src.w, src.h);
+    f.getContext('2d').drawImage(src.el, 0, 0, src.w, src.h);
+    pano = { first: f, srcW: src.w, srcH: src.h, mode: null, off: false, lastTry: 0, lastDeg: 0, by: '' };
   }
 
-  // Draw a frame into the work canvas turned so new surface always comes in from the right.
-  function panoDraw(el) {
-    var c = pano.wctx, W = pano.W, H = PANO_H;
-    c.setTransform(1, 0, 0, 1, 0, 0);
-    if (pano.mode === 'right') c.drawImage(el, 0, 0, W, H);
-    else if (pano.mode === 'left') { c.translate(W, 0); c.scale(-1, 1); c.drawImage(el, 0, 0, W, H); }
-    else if (pano.mode === 'down') { c.translate(0, H); c.rotate(-Math.PI / 2); c.drawImage(el, 0, 0, H, W); }
-    else { c.translate(W, 0); c.rotate(Math.PI / 2); c.drawImage(el, 0, 0, H, W); }
-    c.setTransform(1, 0, 0, 1, 0, 0);
-  }
-
-  function panoBand() {
-    var M = pano.M, rows = pano.rows, x0 = Math.round(pano.W / 2 - M / 2);
-    var px = pano.wctx.getImageData(x0, 0, M, PANO_H).data, out = new Float32Array(M * rows);
-    for (var r = 0; r < rows; r++) {
-      var y = Math.min(PANO_H - 1, r * pano.rowStep), o = y * M * 4;
-      for (var x = 0; x < M; x++) {
-        var i = o + x * 4, g = (px[i] * 2 + px[i + 1] * 5 + px[i + 2]) / 8;
-        out[r * M + x] = g;
-      }
-    }
-    return removeShading(out, M, rows, 8);
-  }
-
-  function panoSetup(R) {
+  // Which side new pipe surface comes in from. The turn sensor gives the first
+  // answer. The picture then gets a say: for the next stretch of the lap the
+  // page checks whether frames line up that way round or the opposite way, and
+  // turns the panorama round if the picture clearly says so.
+  function panoFindDirection(R) {
     var axis = tracker.axisIn(R);
     if (!axis) return false;
     if (!practice) {
@@ -644,64 +643,202 @@ function judge(peak, reversals, seconds) {
     }
     var mode = growthDirection(axis);
     if (!mode) { pano.off = true; return false; }
-    var src = panoSource(), upright = mode === 'right' || mode === 'left';
-    pano.mode = mode;
-    pano.W = Math.max(64, Math.round(upright ? src.w * PANO_H / src.h : src.h * PANO_H / src.w));
-    pano.work = document.createElement('canvas'); pano.work.width = pano.W; pano.work.height = PANO_H;
-    pano.wctx = pano.work.getContext('2d', { willReadFrequently: true });
-    pano.cv = document.createElement('canvas'); pano.cv.width = PANO_CAP; pano.cv.height = PANO_H;
-    pano.ctx = pano.cv.getContext('2d');
-    pano.M = Math.max(32, Math.min(160, Math.floor(pano.W * 0.5 / 2) * 2));
-    pano.maxS = Math.floor(pano.M * 0.45);
-    pano.rowStep = 6; pano.rows = Math.floor(PANO_H / pano.rowStep);
-    pano.guess = pano.W * 0.005;        // slice width per degree until a match gives a real figure
-    panoDraw(pano.first); pano.first = null;
-    pano.key = panoBand(); pano.keyDeg = 0; pano.trackS = 0; pano.trackDeg = 0;
+    panoSetup(mode);
+    pano.by = 'sensor'; pano.deciding = true; pano.votes = 0;
     return true;
+  }
+  var OPPOSITE = { right: 'left', left: 'right', down: 'up', up: 'down' };
+
+  // One look at whether frames line up the way the sensor said or the other way round.
+  function panoDecide(b, deg) {
+    var pred = pano.guess * deg;
+    if (pred >= 4) {
+      var lo = Math.max(1, Math.floor(pred * 0.25) - 1), hi = Math.min(pano.maxS, Math.ceil(pred * 4) + 2);
+      if (hi - lo >= 2) {
+        var fwd = bestShift(pano.key.tex, b.tex, pano.Mb, pano.rows, lo, hi, 0, pred, pred);
+        var back = bestShift(b.tex, pano.key.tex, pano.Mb, pano.rows, lo, hi, 0, pred, pred);
+        if (fwd.ok && !back.ok) pano.votes++;
+        else if (back.ok && !fwd.ok) pano.votes--;
+      }
+    }
+    if (pano.votes <= -2) { panoSetup(OPPOSITE[pano.mode]); pano.by = 'picture'; pano.deciding = false; return false; }
+    if (pano.votes >= 2) { pano.by = 'sensor and picture'; pano.deciding = false; }
+    else if (deg >= 28) pano.deciding = false;
+    return !pano.deciding;
+  }
+
+  function panoSetup(mode) {
+    var upright = mode === 'right' || mode === 'left';
+    var len = upright ? pano.srcH : pano.srcW, across = upright ? pano.srcW : pano.srcH;
+    var H = Math.min(len, 1920) & ~1, W = Math.max(64, Math.round(across * H / len) & ~1);
+    pano.mode = mode; pano.H = H; pano.W = W;
+    pano.MARG = Math.round(H * 0.15); pano.CH = H + 2 * pano.MARG;
+    pano.capW = Math.min(16000, Math.floor(PANO_AREA / pano.CH));
+    pano.work = newCanvas(W, H); pano.wctx = pano.work.getContext('2d');
+    pano.candCv = newCanvas(W, H); pano.cctx = pano.candCv.getContext('2d');
+    pano.tc = newCanvas(W, H); pano.tctx = pano.tc.getContext('2d');
+    pano.cv = newCanvas(pano.capW, pano.CH); pano.ctx = pano.cv.getContext('2d');
+    pano.ctx.imageSmoothingQuality = 'high';
+    pano.f = H / MATCH_H; pano.Mw = Math.max(32, Math.round(W / pano.f));
+    pano.mc = newCanvas(pano.Mw, MATCH_H); pano.mctx = pano.mc.getContext('2d', { willReadFrequently: true });
+    pano.mctx.imageSmoothingQuality = 'high';
+    pano.Mb = Math.max(24, Math.min(160, Math.floor(pano.Mw * 0.5 / 2) * 2));
+    pano.rows = MATCH_H >> 1;
+    pano.maxS = Math.floor(pano.Mb * 0.45);
+    pano.minS = pano.Mw * 0.03; pano.tgt = Math.min(pano.Mw * 0.07, pano.maxS * 0.8);
+    pano.guess = pano.Mw * 0.005;       // slice width per degree until a match gives a real figure
+    pano.k = 1; pano.x = 0; pano.hk = 0; pano.offY = 0; pano.minOff = 0; pano.maxOff = 0;
+    pano.marks = [[0, 0]]; pano.strips = 0; pano.matched = 0; pano.pxPerDeg = 0; pano.lastRate = 0; pano.miss = 0; pano.cand = null; pano.full = false;
+    panoGrab(pano.first);
+    pano.key = panoBand(); pano.keyDeg = 0; pano.track = { s: 0, deg: 0 };
+  }
+
+  // Draw a frame into the work canvas at full detail, turned so new surface
+  // always comes in from the right, and make the small copy used for matching.
+  function panoGrab(el) {
+    var c = pano.wctx, W = pano.W, H = pano.H;
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    if (pano.mode === 'right') c.drawImage(el, 0, 0, W, H);
+    else if (pano.mode === 'left') { c.translate(W, 0); c.scale(-1, 1); c.drawImage(el, 0, 0, W, H); }
+    else if (pano.mode === 'down') { c.translate(0, H); c.rotate(-Math.PI / 2); c.drawImage(el, 0, 0, H, W); }
+    else { c.translate(W, 0); c.rotate(Math.PI / 2); c.drawImage(el, 0, 0, H, W); }
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    pano.mctx.drawImage(pano.work, 0, 0, W, H, 0, 0, pano.Mw, MATCH_H);
+  }
+
+  // The middle band of the small copy: fine detail for sideways matching, a
+  // row-by-row profile for up-and-down matching, and how sharp the frame is.
+  function panoBand() {
+    var Mb = pano.Mb, rows = pano.rows, x0 = Math.round(pano.Mw / 2 - Mb / 2);
+    var px = pano.mctx.getImageData(x0, 0, Mb, MATCH_H).data;
+    var tex = new Float32Array(Mb * rows), prof = new Float32Array(MATCH_H);
+    for (var y = 0; y < MATCH_H; y++) {
+      var o = y * Mb * 4, sum = 0, keep = !(y & 1) && (y >> 1) < rows, tr = (y >> 1) * Mb;
+      for (var x = 0; x < Mb; x++) {
+        var i = o + x * 4, g = (px[i] * 2 + px[i + 1] * 5 + px[i + 2]) / 8;
+        sum += g; if (keep) tex[tr + x] = g;
+      }
+      prof[y] = sum / Mb;
+    }
+    tex = removeShading(tex, Mb, rows, 5);
+    prof = removeShading(prof, MATCH_H, 1, 10);
+    var sharp = 0;
+    for (var j = 0; j < tex.length; j++) sharp += tex[j] < 0 ? -tex[j] : tex[j];
+    return { tex: tex, prof: prof, sharp: sharp / tex.length };
   }
 
   function panoStep(R) {
     if (!pano || pano.off || pano.full) return;
-    if (!pano.mode && !panoSetup(R)) return;
     var deg = tracker.peak;
+    if (!pano.mode) {
+      if (deg < 12 || !panoFindDirection(R)) return;
+    }
     if (deg - pano.lastDeg < PANO_STEP) return;
     pano.lastDeg = deg;
-    panoDraw(panoSource().el);
-    // Follow the movement since the last slice in small moves, so a repeating
-    // pattern like weld ripples can't be mistaken for a bigger jump.
-    var perDeg = pano.pxPerDeg || pano.guess, dDeg = deg - pano.keyDeg;
-    var lo = Math.max(-3, Math.floor(pano.trackS) - 3);
-    var hi = Math.min(pano.maxS, Math.ceil(pano.trackS) + Math.max(12, Math.ceil(perDeg * (deg - pano.trackDeg) * 3) + 4));
-    var cur = panoBand(), m = bestShift(pano.key, cur, pano.M, pano.rows, lo, hi), s, matched = false;
-    if (m.ok && m.s > 0.5) {
-      pano.trackS = m.s; pano.trackDeg = deg;
-      if (m.s < COMMIT_PX && dDeg < 12) return;      // wait until the picture has moved further
-      s = m.s; matched = true;
-    } else if (dDeg >= 6) {
-      s = pano.trackS + perDeg * (deg - pano.trackDeg);   // too plain to match: space it by the turn sensor
-    } else return;
-    s = Math.min(s, pano.W / 2 - 1);
-    var x0 = Math.round(pano.xf), x1 = Math.round(pano.xf + s);
-    if (x1 > PANO_CAP) { pano.full = true; return; }
-    if (x1 > x0) pano.ctx.drawImage(pano.work, pano.W / 2 - s, 0, s, PANO_H, x0, 0, x1 - x0, PANO_H);
-    pano.xf += s; pano.key = cur; pano.keyDeg = deg; pano.trackS = 0; pano.trackDeg = deg; pano.strips++;
-    if (matched) { pano.matched++; pano.pxPerDeg = pano.pxPerDeg ? pano.pxPerDeg * 0.7 + (s / dDeg) * 0.3 : s / dDeg; }
-    pano.marks.push([deg, pano.xf]);
+    panoGrab(panoSource().el);
+    var b = panoBand(), dy = 0;
+    if (pano.deciding) {
+      if (!panoDecide(b, deg)) return;      // still deciding, or just turned round (next look carries on)
+      pano.first = null;
+    }
+    // up-and-down movement since the last slice, from the row profile (weld edges show up well here)
+    var pm = bestShift(pano.key.prof, b.prof, MATCH_H, 1, -16, 16, 0);
+    if (pm.ok) dy = pm.s;
+    // sideways movement since the last slice. The page only looks once the turn
+    // sensor says the picture should have moved a few columns, and never looks
+    // near "no movement": glare, shading and the pipe's outline stay put in the
+    // picture as the phone circles and would win there. Fits nearer to where
+    // the sensor says the picture should be win ties, so weld ripples can't be
+    // mistaken for a jump of a whole ripple.
+    var rate0 = pano.pxPerDeg || pano.lastRate || pano.guess, dKey = deg - pano.keyDeg;
+    var pred = pano.track.s + rate0 * (deg - pano.track.deg), m = null, matched = false, sNow;
+    if (pred >= 3) {
+      var wdt, lo, hi;
+      if (pano.pxPerDeg) { wdt = Math.max(3, pred * 0.4 + 1); lo = Math.max(1, Math.floor(pred - wdt) - 1); hi = Math.min(pano.maxS, Math.ceil(pred + wdt) + 1); }
+      else { wdt = pred; lo = Math.max(1, Math.floor(pred * 0.25) - 1); hi = Math.min(pano.maxS, Math.ceil(pred * 4) + 2); }
+      if (hi - lo >= 2) { m = bestShift(pano.key.tex, b.tex, pano.Mb, pano.rows, lo, hi, Math.round(dy / 2), pred, wdt); matched = m.ok; }
+    }
+    if (matched) {
+      sNow = m.s; pano.track = { s: m.s, deg: deg };
+      if (dKey >= 2) { var rate = m.s / dKey; pano.pxPerDeg = pano.pxPerDeg ? pano.pxPerDeg * 0.8 + rate * 0.2 : rate; pano.lastRate = pano.pxPerDeg; }
+    } else sNow = pred;                                               // too plain to match: go by the turn sensor
+    // keep the sharpest matched frame of this stretch as the one to cut the slice from
+    if (sNow >= pano.minS) {
+      var c = pano.cand;
+      if (!c || (matched && (!c.matched || b.sharp > c.sharp))) {
+        pano.cctx.drawImage(pano.work, 0, 0);
+        pano.cand = { s: sNow, dy: pm.ok ? dy : 0, band: b, deg: deg, matched: matched, sharp: b.sharp };
+      }
+    }
+    if (pano.cand && (sNow >= pano.tgt || deg - pano.keyDeg >= 25)) panoCommit(sNow, deg);
+    else if (!pano.cand && deg - pano.keyDeg >= 25) { pano.key = b; pano.keyDeg = deg; pano.track = { s: 0, deg: deg }; }
   }
 
-  // The finished picture: the panorama with a degree ruler under it.
+  function panoShrink() {
+    var k = pano.k, w = Math.max(2, Math.ceil(pano.x * k)), h = Math.ceil(pano.CH * k);
+    var t = newCanvas(Math.ceil(w / 2), Math.ceil(h / 2)), tx = t.getContext('2d');
+    tx.imageSmoothingQuality = 'high';
+    tx.drawImage(pano.cv, 0, 0, w, h, 0, 0, t.width, t.height);
+    pano.ctx.clearRect(0, 0, pano.cv.width, pano.cv.height);
+    pano.ctx.drawImage(t, 0, 0);
+    pano.k = k / 2;
+  }
+
+  function panoCommit(sNow, deg) {
+    var c = pano.cand, W = pano.W, H = pano.H;
+    // The slice is taken from around the middle of the frame (not all from one
+    // side of it), so brightness that falls off toward the frame's edges is the
+    // same at both ends of every slice and the joins don't show as stripes.
+    var F = pano.x > 0 ? 64 : 0;
+    var sFull = Math.max(1, Math.min(Math.round(c.s * pano.f), W / 2 + pano.hk - F - 2));
+    // it starts where the picture so far ends, and runs to half a slice past the
+    // middle of the frame (always at least half a slice wide)
+    var left = W / 2 + pano.hk - sFull, wid = Math.max(Math.round(sFull * 1.5) - pano.hk, Math.ceil(sFull / 2), 1);
+    var right = Math.min(W, left + wid); wid = right - left;
+    if (wid < 1) { pano.key = c.band; pano.keyDeg = c.deg; pano.track = { s: Math.max(0, sNow - c.s), deg: deg }; pano.cand = null; return; }
+    while ((pano.x + wid) * pano.k > pano.capW) {
+      if (pano.k <= 0.25) { pano.full = true; return; }
+      panoShrink();                                   // very long panorama: halve its scale and carry on
+    }
+    pano.offY = Math.max(-pano.MARG, Math.min(pano.MARG, pano.offY + Math.round(c.dy * pano.f)));
+    if (pano.offY < pano.minOff) pano.minOff = pano.offY;
+    if (pano.offY > pano.maxOff) pano.maxOff = pano.offY;
+    // the slice overlaps the end of the picture so far, and fades in across that overlap
+    var sw = wid + F, t = pano.tctx, k = pano.k;
+    t.globalCompositeOperation = 'copy';
+    t.drawImage(pano.candCv, left - F, 0, sw, H, 0, 0, sw, H);
+    if (F) {
+      t.globalCompositeOperation = 'destination-in';
+      var g = t.createLinearGradient(0, 0, F, 0);
+      g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,1)');
+      t.fillStyle = g; t.fillRect(0, 0, sw, H);
+    }
+    t.globalCompositeOperation = 'source-over';
+    pano.ctx.drawImage(pano.tc, 0, 0, sw, H, (pano.x - F) * k, (pano.MARG + pano.offY) * k, sw * k, H * k);
+    pano.x += wid; pano.hk = right - W / 2; pano.strips++;
+    if (c.matched) { pano.matched++; pano.miss = 0; }
+    else if (++pano.miss >= 3) pano.pxPerDeg = 0;
+    pano.marks.push([c.deg, pano.x - pano.hk]);
+    pano.key = c.band; pano.keyDeg = c.deg; pano.track = { s: Math.max(0, sNow - c.s), deg: deg }; pano.cand = null;
+  }
+
+  // The finished picture: the panorama, a degree ruler under it and a line saying how it was made.
   function panoFinish() {
-    if (!pano || !pano.mode || pano.xf < 24) return null;
-    var W = Math.round(pano.xf), H = PANO_H, RUL = 46;
-    var out = document.createElement('canvas'); out.width = W; out.height = H + RUL;
-    var c = out.getContext('2d'), flip = pano.mode === 'left';
-    c.fillStyle = '#12161b'; c.fillRect(0, 0, W, H + RUL);
+    if (!pano || !pano.mode || pano.x * pano.k < 24) return null;
+    var k = pano.k, W = Math.round(pano.x * k), H = pano.H;
+    var top = pano.MARG + pano.maxOff, bot = pano.MARG + H + pano.minOff;      // rows every slice covers
+    if (bot - top < H * 0.6) { top = pano.MARG + pano.minOff; bot = pano.MARG + H + pano.maxOff; }
+    var sy = Math.round(top * k), sh = Math.max(8, Math.round((bot - top) * k));
+    var RUL = Math.max(54, Math.round(sh * 0.07)), fs = Math.round(RUL * 0.34);
+    var out = newCanvas(W, sh + RUL), c = out.getContext('2d'), flip = pano.mode === 'left';
+    c.fillStyle = '#12161b'; c.fillRect(0, 0, W, sh + RUL);
     if (flip) { c.save(); c.translate(W, 0); c.scale(-1, 1); }
-    c.drawImage(pano.cv, 0, 0, W, H, 0, 0, W, H);
+    c.drawImage(pano.cv, 0, sy, W, sh, 0, 0, W, sh);
     if (flip) c.restore();
     var marks = pano.marks, last = marks[marks.length - 1][0];
-    c.font = '600 22px "Barlow Condensed", "Arial Narrow", Arial, sans-serif';
-    c.textBaseline = 'alphabetic'; c.fillStyle = '#e8ecef'; c.strokeStyle = '#e8ecef'; c.lineWidth = 2;
+    c.font = '600 ' + fs + 'px "Barlow Condensed", "Arial Narrow", Arial, sans-serif';
+    c.textBaseline = 'alphabetic'; c.fillStyle = '#e8ecef'; c.strokeStyle = '#e8ecef'; c.lineWidth = Math.max(2, Math.round(fs / 10));
+    var pad = fs * 1.2;
     for (var d = 0; d <= last + 0.5; d += 30) {
       var x = 0;
       for (var i = 1; i < marks.length; i++) {
@@ -711,12 +848,19 @@ function judge(peak, reversals, seconds) {
         }
         x = marks[i][1];
       }
+      x *= k;
       if (flip) x = W - x;
       x = Math.max(1, Math.min(W - 1, x));
-      c.beginPath(); c.moveTo(x, H); c.lineTo(x, H + 12); c.stroke();
-      c.textAlign = x < 24 ? 'left' : x > W - 24 ? 'right' : 'center';
-      c.fillText(d + '°', x < 24 ? 2 : x > W - 24 ? W - 2 : x, H + 36);
+      c.beginPath(); c.moveTo(x, sh); c.lineTo(x, sh + RUL * 0.2); c.stroke();
+      c.textAlign = x < pad ? 'left' : x > W - pad ? 'right' : 'center';
+      c.fillText(d + '°', x < pad ? 2 : x > W - pad ? W - 2 : x, sh + RUL * 0.58);
     }
+    // how it was made, small, so a saved picture carries it
+    c.font = '500 ' + Math.round(fs * 0.62) + 'px "Barlow", Arial, sans-serif';
+    c.textAlign = 'left'; c.fillStyle = '#97a3af';
+    pano.info = pano.srcW + ' x ' + pano.srcH + ' frames, ' + pano.strips + ' slices, ' + pano.matched + ' matched, direction ' + pano.mode + ' by ' + pano.by
+      + (k < 1 ? ', scale ' + k : '') + (pano.full ? ', cut short' : '');
+    c.fillText(pano.info, 4, sh + RUL * 0.93);
     return out;
   }
 
@@ -731,8 +875,9 @@ function judge(peak, reversals, seconds) {
   function feed(R) {
     var now = performance.now();
     tracker.push(R, now);
-    try { panoStep(R); } catch (e) { pano = null; }
+    try { panoStep(R); } catch (e) { panoFail(e); }
     var p = tracker.peak;
+    if (now - pace.t >= 500) { pace.v = pace.t ? (p - pace.deg) / ((now - pace.t) / 1000) : 0; pace.t = now; pace.deg = p; }
     while (nextFrameAt <= FULL && p >= nextFrameAt) { grabFrame(nextFrameAt, (now - runStart) / 1000); nextFrameAt += 15; }
     if (p >= FULL && !finishTimer) finishTimer = setTimeout(finish, 900);
   }
@@ -766,6 +911,7 @@ function judge(peak, reversals, seconds) {
     primary.disabled = false; secondary.disabled = false;
 
     if (!camError && motionOk) { practice = false; toReady(); return; }
+    lightBtn.hidden = true;
 
     state = 'blocked';
     var framed = false; try { framed = window.self !== window.top; } catch (e) { framed = true; }
@@ -800,6 +946,7 @@ function judge(peak, reversals, seconds) {
       primary.textContent = 'Record';
       secondary.textContent = 'Turn camera off';
     }
+    lightBtn.hidden = practice || !lightTrack();
     secondary.hidden = false;
   }
 
@@ -814,16 +961,16 @@ function judge(peak, reversals, seconds) {
 
   async function record() {
     state = 'recording';
-    tracker = createTracker(); frames = []; nextFrameAt = 0; chunks = []; videoBlob = null; pano = null; panoOut = null; panoBlob = null;
+    tracker = createTracker(); frames = []; nextFrameAt = 0; chunks = []; videoBlob = null; pano = null; panoOut = null; panoBlob = null; panoErr = '';
     if (videoUrl) { URL.revokeObjectURL(videoUrl); videoUrl = null; }
-    runStart = performance.now(); finishTimer = null;
+    runStart = performance.now(); finishTimer = null; pace = { t: 0, deg: 0, v: 0 };
     badge.hidden = false;
     primary.textContent = 'Finish'; secondary.hidden = true;
     if (practice) {
       badge.dataset.kind = 'practice';
       drawSim();
-      try { panoStart(); } catch (e) { pano = null; }
-      feed(rotationFromEuler(simAngle, 90, 0));
+      try { panoStart(); } catch (e) { panoFail(e); }
+      feed(simR());
     } else {
       badge.dataset.kind = 'rec';
       recorder = null;
@@ -835,7 +982,7 @@ function judge(peak, reversals, seconds) {
           recorder.start(1000);
         } catch (e) { recorder = null; }
       }
-      try { panoStart(); } catch (e) { pano = null; }
+      try { panoStart(); } catch (e) { panoFail(e); }
       if (latestR) feed(latestR);
       try { if (navigator.wakeLock) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
     }
@@ -856,7 +1003,7 @@ function judge(peak, reversals, seconds) {
       });
       if (chunks.length) videoBlob = new Blob(chunks, { type: (recorder.mimeType || 'video/mp4').split(';')[0] });
     }
-    try { panoOut = panoFinish(); } catch (e) { panoOut = null; }
+    try { panoOut = panoFinish(); } catch (e) { panoOut = null; panoErr = String((e && e.message) || e).slice(0, 160); }
     lastResult = { verdict: judge(tracker.peak, tracker.reversals, seconds), seconds: seconds, reversals: tracker.reversals, log: tracker.log.slice(), practice: practice, hadRecorder: !!recorder };
     showResult();
   }
@@ -880,16 +1027,26 @@ function judge(peak, reversals, seconds) {
     if (panoOut) {
       view.hidden = false; view.appendChild(panoOut); $('savePano').hidden = false;
       var byPic = pano.matched, bySensor = pano.strips - pano.matched;
-      pnote.textContent = 'Stitched from ' + pano.strips + ' slices taken as the phone turned, with degrees marked underneath. '
-        + (bySensor === 0 ? 'Every slice was lined up by matching the picture.'
+      pnote.textContent = 'Stitched from ' + pano.strips + ' overlapping slices, each cut from the middle of the sharpest frame of its stretch of the lap and faded into the one before. '
+        + (bySensor === 0 ? 'Every slice was placed by matching the picture.'
           : byPic === 0 ? 'The picture was too plain to match, so the turn sensor set the spacing and it may look stretched or squeezed.'
-          : byPic + ' were lined up by matching the picture and ' + bySensor + ' by the turn sensor, where the picture was too plain to match.')
+          : byPic + ' were placed by matching the picture and ' + bySensor + ' by the turn sensor, where the picture was too plain to match.')
+        + ' Frames were ' + pano.srcW + ' by ' + pano.srcH + '.'
+        + (pano.k < 1 ? ' The panorama was long, so it was scaled down to fit.' : '')
         + (pano.turned ? ' The screen was turned during the lap, so the panorama may run backwards.' : '')
-        + (pano.full ? ' It reached its size limit before the lap ended.' : '');
+        + (pano.full ? ' It reached its size limit before the lap ended.' : '')
+        + (!r.practice && r.seconds < 20 ? ' This lap took ' + Math.round(r.seconds) + ' seconds. A slower lap, about half a minute, gives a sharper picture.' : '')
+        + ' Tap the picture to zoom in.';
+      view.classList.remove('zoom');
       try { panoOut.toBlob(function (b) { panoBlob = b; }, 'image/jpeg', 0.92); } catch (e) {}
     } else {
       view.hidden = true; $('savePano').hidden = true;
-      pnote.textContent = 'No panorama this time. The phone has to turn at least a little way round the pipe to make one.';
+      pnote.textContent = 'No panorama this time. '
+        + (panoErr ? 'The page hit a problem while building it: ' + panoErr
+          : pano && pano.off ? 'The phone was twisting about its lens, not circling the pipe.'
+          : pano && !pano.mode ? 'The phone has to turn at least a little way round the pipe to make one.'
+          : 'Too little of the pipe went past the camera to make one.')
+        + (pano && pano.mode ? ' (Direction ' + pano.mode + ' by ' + pano.by + ', ' + pano.strips + ' slices.)' : '');
     }
 
     var strip = $('strip'); strip.textContent = '';
@@ -919,7 +1076,24 @@ function judge(peak, reversals, seconds) {
     $('logNote').textContent = 'Seconds and degrees through the recording, ' + r.log.length + ' rows, so any moment in the video can be matched to a place on the weld.';
   }
 
+  var lightBtn = $('lightBtn');
+  function lightTrack() {
+    try {
+      var t = stream && stream.getVideoTracks()[0];
+      return t && t.getCapabilities && t.getCapabilities().torch ? t : null;
+    } catch (e) { return null; }
+  }
+  function setLight(on) {
+    var t = lightTrack();
+    if (!t) { lightBtn.hidden = true; return; }
+    t.applyConstraints({ advanced: [{ torch: on }] }).then(function () {
+      lightOn = on; lightBtn.setAttribute('aria-pressed', on ? 'true' : 'false'); lightBtn.textContent = on ? 'Light on' : 'Light off';
+    }, function () { lightBtn.hidden = true; });
+  }
+  lightBtn.addEventListener('click', function (e) { e.stopPropagation(); setLight(!lightOn); });
+
   function stopCamera() {
+    lightOn = false; lightBtn.hidden = true; lightBtn.setAttribute('aria-pressed', 'false'); lightBtn.textContent = 'Light off';
     if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; }
     cam.srcObject = null;
     setChip(chipCam, 'off');
@@ -928,14 +1102,14 @@ function judge(peak, reversals, seconds) {
   function toIdle() {
     state = 'idle'; practice = false; tracker = null;
     result.hidden = true; stage.hidden = false; panel.hidden = false;
-    howto.hidden = false; badge.hidden = true; sim.hidden = true; cam.hidden = false;
+    howto.hidden = false; badge.hidden = true; sim.hidden = true; cam.hidden = false; lightBtn.hidden = true;
     degEl.textContent = '0';
     say('A full ring is a pass. Stopping short or turning back shows how far you got.');
     primary.textContent = 'Start camera and sensors';
     secondary.textContent = 'Practice without camera'; secondary.hidden = false;
   }
 
-  function startPractice() { if (stream) stopCamera(); practice = true; simAngle = 0; toReady(); }
+  function startPractice() { if (stream) stopCamera(); practice = true; simAngle = 0; simFlat = location.hash === '#flat'; toReady(); }
 
   // ---------- controls ----------
   primary.addEventListener('click', function () {
@@ -970,6 +1144,7 @@ function judge(peak, reversals, seconds) {
     if (!videoBlob) return;
     saveBlob(videoBlob, 'weld-circle-' + stamp() + (videoBlob.type.indexOf('webm') >= 0 ? '.webm' : '.mp4'), $('videoNote'));
   });
+  $('panoView').addEventListener('click', function () { this.classList.toggle('zoom'); });
   $('savePano').addEventListener('click', function () {
     if (!panoBlob) { $('panoNote').textContent = 'The panorama picture isn\'t ready to save yet. Try again in a moment.'; return; }
     saveBlob(panoBlob, 'weld-panorama-' + stamp() + '.jpg', $('panoNote'));
@@ -997,7 +1172,7 @@ function judge(peak, reversals, seconds) {
   });
   function turnSim(d) {
     simAngle += d;
-    if (state === 'recording') { drawSim(); feed(rotationFromEuler(simAngle, 90, 0)); }
+    if (state === 'recording') { drawSim(); feed(simR()); }
   }
 
   document.addEventListener('visibilitychange', function () { if (document.hidden && state === 'recording') finish(); });
@@ -1014,6 +1189,7 @@ function judge(peak, reversals, seconds) {
         if (p >= FULL) say('Full circle. Finishing.', 'good');
         else if (tracker.backing) say('Going backwards. Keep walking the way you started.', 'warn');
         else if (p >= PASS_AT) say('Nearly there, close the circle.', 'good');
+        else if (!practice && pace.v > 14 && performance.now() - pace.t < 1500) say('Slow down for a sharper panorama.', 'warn');
         else if (p < 5 && s > 4) say(practice ? 'Drag sideways across the picture to walk around the pipe.' : 'The phone isn\'t turning yet. Walk around the pipe with the weld in the circle.');
         else say(practice ? 'Keep dragging the same way until the ring is full.' : 'Keep the weld in the circle and keep walking the same way.');
       }
