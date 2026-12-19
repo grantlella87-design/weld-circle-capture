@@ -385,11 +385,14 @@ function growthDirection(axis) {
 // with key[x + s]; only shifts from minS to maxS are tried. dyRows says the
 // picture also moved that many rows (cur row y lines up with key row
 // y + dyRows). ok is false when the picture has too little detail, or the
-// best fit is at the edge of the range tried.
-function bestShift(key, cur, w, h, minS, maxS, dyRows) {
+// best fit is at the edge of the range tried. When an expected shift is
+// given (prefer, with preferW as how far off is plausible), fits nearer to it
+// win ties, so a repeating pattern such as weld ripples is not mistaken for a
+// jump of a whole ripple. clear says no other shift fits nearly as well.
+function bestShift(key, cur, w, h, minS, maxS, dyRows, prefer, preferW) {
   dyRows = dyRows || 0;
   var y0 = Math.max(0, -dyRows), y1 = Math.min(h, h - dyRows);
-  var costs = [], best = Infinity, bestS = minS;
+  var costs = [], best = Infinity, bestJ = Infinity, bestS = minS;
   for (var s = minS; s <= maxS; s++) {
     var x0 = Math.max(0, -s), x1 = Math.min(w, w - s), acc = 0;
     for (var y = y0; y < y1; y++) {
@@ -398,8 +401,11 @@ function bestShift(key, cur, w, h, minS, maxS, dyRows) {
     }
     var c = (x1 > x0 && y1 > y0) ? acc / ((x1 - x0) * (y1 - y0)) : Infinity;
     costs.push(c);
-    if (c < best) { best = c; bestS = s; }
+    var judged = prefer == null ? c : c * (1 + 0.3 * Math.min(2, Math.abs(s - prefer) / preferW));
+    if (judged < bestJ) { bestJ = judged; best = c; bestS = s; }
   }
+  var rival = Infinity;
+  for (var q = 0; q < costs.length; q++) if (Math.abs(q + minS - bestS) > 3 && costs[q] < rival) rival = costs[q];
   // what two unrelated pictures with this much detail would score
   var base = 0;
   for (var k = 0; k < key.length; k++) base += (key[k] < 0 ? -key[k] : key[k]) + (cur[k] < 0 ? -cur[k] : cur[k]);
@@ -409,7 +415,7 @@ function bestShift(key, cur, w, h, minS, maxS, dyRows) {
     var l = costs[i - 1], r = costs[i + 1], den = l - 2 * best + r;
     if (den > 1e-6 && isFinite(den)) sub = bestS + 0.5 * (l - r) / den;
   }
-  return { s: sub, ok: base > 1.2 && best < 0.55 * base && bestS > minS && bestS < maxS };
+  return { s: sub, ok: base > 1.2 && best < 0.55 * base && bestS > minS && bestS < maxS, clear: best < 0.8 * rival };
 }
 
 // Takes slow shading out of a whole grey picture (both directions).
@@ -773,13 +779,24 @@ function judge(peak, reversals, seconds) {
     // up-and-down movement since the last slice, from the row profile (weld edges show up well here)
     var pm = bestShift(pano.key.prof, b.prof, MATCH_H, 1, -16, 16, 0);
     if (pm.ok) dy = pm.s;
-    // sideways movement, followed in small moves so a repeating pattern like weld ripples can't be mistaken for a bigger jump
-    var lo = Math.max(-3, Math.floor(pano.track.s) - 3);
-    var hi = Math.min(pano.maxS, Math.ceil(pano.track.s) + Math.max(8, Math.ceil(perDeg * (deg - pano.track.deg) * 3) + 3));
-    var m = bestShift(pano.key.tex, b.tex, pano.Mb, pano.rows, lo, hi, Math.round(dy / 2));
-    var matched = m.ok && m.s > 0.5, sNow;
-    if (matched) { sNow = m.s; pano.track = { s: m.s, deg: deg }; }
-    else sNow = pano.track.s + perDeg * (deg - pano.track.deg);       // too plain to match: go by the turn sensor
+    // sideways movement since the last slice. Once the page knows how far the
+    // picture moves per degree, it looks around where the turn sensor says the
+    // picture should be; until then it looks everywhere and only trusts a fit
+    // that nothing else comes close to.
+    var pred = pano.track.s + perDeg * (deg - pano.track.deg), m, matched, dyR = Math.round(dy / 2);
+    if (pano.pxPerDeg) {
+      var half = Math.max(4, pred * 0.4 + 2);
+      m = bestShift(pano.key.tex, b.tex, pano.Mb, pano.rows, Math.max(-3, Math.floor(pred - half) - 1), Math.min(pano.maxS, Math.ceil(pred + half) + 1), dyR, pred, half);
+      matched = m.ok && m.s > 0.5;
+    } else {
+      m = bestShift(pano.key.tex, b.tex, pano.Mb, pano.rows, -3, pano.maxS, dyR);
+      matched = m.ok && m.clear && m.s > 0.5;
+    }
+    var sNow, dKey = deg - pano.keyDeg;
+    if (matched) {
+      sNow = m.s; pano.track = { s: m.s, deg: deg };
+      if (m.s >= 4 && dKey >= 2) { var rate = m.s / dKey; pano.pxPerDeg = pano.pxPerDeg ? pano.pxPerDeg * 0.8 + rate * 0.2 : rate; }
+    } else sNow = pred;                                               // too plain to match: go by the turn sensor
     // keep the sharpest matched frame of this stretch as the one to cut the slice from
     if (sNow >= pano.minS) {
       var c = pano.cand;
@@ -825,11 +842,7 @@ function judge(peak, reversals, seconds) {
     t.globalCompositeOperation = 'source-over';
     pano.ctx.drawImage(pano.tc, 0, 0, sw, H, (pano.x - F) * k, (pano.MARG + pano.offY) * k, sw * k, H * k);
     pano.x += sFull; pano.strips++;
-    if (c.matched) {
-      pano.matched++;
-      var r = c.s / (c.deg - pano.keyDeg);
-      if (r > 0 && isFinite(r)) pano.pxPerDeg = pano.pxPerDeg ? pano.pxPerDeg * 0.7 + r * 0.3 : r;
-    }
+    if (c.matched) pano.matched++;
     pano.marks.push([c.deg, pano.x]);
     pano.key = c.band; pano.keyDeg = c.deg; pano.track = { s: Math.max(0, sNow - c.s), deg: deg }; pano.cand = null;
   }
@@ -1057,7 +1070,8 @@ function judge(peak, reversals, seconds) {
         + (panoErr ? 'The page hit a problem while building it: ' + panoErr
           : pano && pano.off ? 'The phone was twisting about its lens, not circling the pipe.'
           : pano && !pano.mode ? 'The phone has to turn at least a little way round the pipe to make one.'
-          : 'Too little of the pipe went past the camera to make one.');
+          : 'Too little of the pipe went past the camera to make one.')
+        + (pano && pano.mode ? ' (Direction ' + pano.mode + ' by ' + pano.by + ', ' + pano.strips + ' slices.)' : '');
     }
 
     var strip = $('strip'); strip.textContent = '';
